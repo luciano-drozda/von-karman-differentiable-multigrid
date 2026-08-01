@@ -1,0 +1,65 @@
+# run_von_karman.yaml
+#
+# Run configuration for run_von_karman.jl. This is separate from
+# von_karman.yaml, which only configures mesh GENERATION (writer.py); this
+# file configures the FLOW SOLVE on whatever mesh mesh_file points to.
+
+mesh_file: von_karman.h5        # path to the mesh written from von_karman.yaml
+output_file: von_karman_output.h5   # HDF5 snapshot file this run writes
+
+# ── Flow parameters ──────────────────────────────────────────────
+# nu = u_inf * d / re, so pick these three consistently with the physics
+# window discussed earlier (Re = 80-200 for a physically meaningful 2D
+# vortex street; Re = 100 is the classic reference point).
+re:    100.0                    # Reynolds number
+u_inf: 1.0                      # inflow speed
+d:     1.0                      # cylinder diameter (must match von_karman.yaml's
+                                 # obstacle radius * 2)
+
+# ── OPTIONAL keys ─────────────────────────────────────────────────
+
+wall_mode: free_slip             # OPTIONAL — default free_slip; free_slip | no_slip
+                                  # top/bottom channel wall treatment
+obstacle_marker: 10               # OPTIONAL — default 10; boundary marker of
+                                   # the cylinder (10 + idx of the first/only
+                                   # entry in von_karman.yaml's obstacles list)
+
+# ── Time stepping ─────────────────────────────────────────────────
+# dt is NOT auto-selected: run_von_karman.jl prints a CFL-based suggestion
+# at startup (see ns_driver.jl's suggest_time_step) for comparison, but you
+# must set it explicitly here. With this mesh's ~0.05 spacing and u_inf=1,
+# dt = 0.01 gives a CFL number around 0.2, leaving headroom for the
+# central convective scheme's lack of numerical damping.
+dt:            0.01
+n_steps:       20000             # 20000 * dt = 200 time units ~ 40 shedding
+                                  # cycles at the expected St ~ 0.2, D=U_inf=1
+output_every:  200                # OPTIONAL — default 200; steps between
+                                   # full-field HDF5 snapshots (force/lift
+                                   # history is still recorded every step
+                                   # regardless of this value)
+
+# ── Symmetry-breaking perturbation ──────────────────────────────────
+perturb_amplitude: 1.0e-3         # OPTIONAL — default 1.0e-3; amplitude
+                                   # (relative to u_inf) of the initial
+                                   # sin(pi*y/Ly) perturbation seeded into uy
+
+# ── Pressure multigrid tuning ────────────────────────────────────
+# Passed straight through to build_pressure_system / v_cycle! /
+# full_multigrid! in ns_driver.jl; the defaults match mg_driver.jl's own.
+nu1:             2                # OPTIONAL — default 2; pre-smoothing sweeps
+nu2:             2                # OPTIONAL — default 2; post-smoothing sweeps
+gamma:           1                # OPTIONAL — default 1; V(1) vs W(2) cycle
+n_vcycles:       2                # OPTIONAL — default 2; V-cycles per time
+                                   # step after the first (warm-started) step
+min_coarse_size: 30                # OPTIONAL — default 30
+omega:           0.6666666666667   # OPTIONAL — default 2/3; Jacobi relaxation weight
+max_levels:      30                 # OPTIONAL — default 30
+
+# ── Postprocessing ────────────────────────────────────────────────
+t_start_frac: 0.5                 # OPTIONAL — default 0.5; fraction of the
+                                   # run discarded as transient before
+                                   # estimating St / Cd_mean / Cl_amplitude
+snapshot_step: null                # OPTIONAL — default null (use the last
+                                    # saved step) for the vorticity plot
+
+verbose: true                     # OPTIONAL — default true

@@ -1,0 +1,39 @@
+mesh_type: triangle            # Delaunay-refined triangulation (MeshPy / Triangle) — needed for the obstacle hole
+
+# ── Domain sizing ────────────────────────────────────────────────
+# Cylinder diameter D = 1.0 (radius 0.5) sets the length scale.
+# Channel height Ly = 8*D  -> blockage ratio D/Ly = 0.125 (low enough
+#   that the top/bottom boundaries don't meaningfully distort shedding).
+# Channel length Lx = 22*D, split as 5*D upstream / 17*D downstream of
+#   the cylinder center, so the wake has plenty of room to roll up into
+#   a periodic street before it reaches the outflow boundary, and the
+#   inflow is far enough away to have relaxed to uniform flow.
+box_length:  [22.0, 8.0]        # [Lx, Ly] in units of cylinder diameter D=1
+
+# Boundary-vertex spacing = Lx/(nx-1) = Ly/(ny-1) = 0.1 (isotropic,
+# ~1/10 of D) on all four faces; interior resolution is then governed
+# by quality.max_area below.
+n_divisions: [221, 81]          # boundary vertices per edge (not cells)
+
+# No periodicity: x=0 is a velocity inflow, x=Lx a pressure/convective
+# outflow, y=0/y=Ly are far-field or no-slip channel walls — none of
+# these should be identified with their opposite face.
+periodic: [false, false]        # [periodic_x, periodic_y]
+
+quality:
+  min_angle: 20.0                # Triangle-quality guarantee (Ruppert refinement)
+  # Global element area cap. This mesher has no local (Gmsh-style) size
+  # field, so max_area is a single number applied everywhere; it's set
+  # small enough to resolve the cylinder's shear layers and near wake
+  # (triangle edge ~ sqrt(4/sqrt(3)*max_area) ≈ 0.05, i.e. ~20 cells
+  # across D) at the cost of also refining the far field/near-wall
+  # region uniformly. Tighten further (e.g. 2.5e-4) if the shed vortices
+  # look under-resolved once the flow solver exists; loosen (e.g. 4e-3)
+  # for a cheaper first smoke test.
+  max_area: 1.0e-3
+
+obstacles:
+  - shape: circle
+    center: [5.0, 4.0]           # 5*D downstream of inlet, vertically centered
+    radius: 0.5                  # D = 1.0
+    n_segments: 64                # smooth circle: segment length ≈ 0.05, matching max_area resolution
