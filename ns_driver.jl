@@ -74,10 +74,17 @@ function read_mesh_ns(filename)
     edge_mk_raw = Int32[]
     c2e_raw = Array{Int64}(undef, 0, 0)
     h5open(filename, "r") do fid
-        cvn_raw = read(fid, "cell_vertex_normal")
-        edges_raw = read(fid, "vertex_to_vertex")
-        edge_mk_raw = read(fid, "boundary/edge_markers")
-        c2e_raw = read(fid, "cell_to_edge")
+        # h5read_c (defined in mg_driver.jl, included above) undoes
+        # HDF5.jl's axis-order reversal for multi-dim datasets -- see its
+        # comment for why this is needed and how it was verified. This
+        # matters most here: /cell_vertex_normal is (n_cells,3,3) in the
+        # file, so a naive `read` would come back (3,3,n_cells) and
+        # cvn_raw[c,k,1] below would index completely the wrong entries
+        # (and throw a BoundsError as soon as n_cells > 3).
+        cvn_raw = h5read_c(fid, "cell_vertex_normal")
+        edges_raw = h5read_c(fid, "vertex_to_vertex")
+        edge_mk_raw = h5read_c(fid, "boundary/edge_markers")
+        c2e_raw = h5read_c(fid, "cell_to_edge")
     end
 
     n_edges = size(edges_raw, 1)
@@ -86,8 +93,33 @@ function read_mesh_ns(filename)
     cvn = Array{Float64}(undef, n_cells, 3, 2)
     for c = 1:n_cells
         for k = 1:3
-            cvn[c, k, 1] = cvn_raw[c, k, 1]
-            cvn[c, k, 2] = cvn_raw[c, k, 2]
+            # writer.py's _cell_vertex_normals exports S_k = rot90(edge
+            # opposite vertex k) -- the FULL rotated edge-difference
+            # vector (verified directly: |S_k| for a unit-ish triangle
+            # matches the raw edge length, not half of it). ns_kernels.jl
+            # (see its module docstring and every kernel that consumes
+            # cell_vertex_normal) documents and requires the genuine
+            # median-dual face vector instead, which the standard
+            # median-dual identity gives as HALF the rotated opposite
+            # edge: for vertex 0 of triangle (v0,v1,v2), the dual-cell
+            # boundary segments inside this triangle (edge-midpoint to
+            # centroid, on both sides of v0) sum to (1/2)*rot90(v2-v1),
+            # not rot90(v2-v1) itself.
+            #
+            # This was confirmed numerically, independent of the above
+            # derivation: feeding a p = x scalar field (exact grad = (1,0))
+            # through gradient_from_scalar, and a u = (x,0) velocity field
+            # (exact div = 1) through divergence_from_velocity, both
+            # returned 2.0 at every interior vertex using the raw,
+            # unscaled S_k from the file -- a uniform factor of 2, not a
+            # sign or indexing problem. That factor of 2 was also exactly
+            # what made the fixed-sign pressure_correction! amplify
+            # divergence instead of removing it (rhs and the corrective
+            # gradient were each 2x too strong, i.e. roughly 4x combined),
+            # which is what produced the earlier unconditional (non-CFL)
+            # blow-up.
+            cvn[c, k, 1] = 0.5 * cvn_raw[c, k, 1]
+            cvn[c, k, 2] = 0.5 * cvn_raw[c, k, 2]
         end
     end
 
@@ -349,7 +381,21 @@ function pressure_correction!(ctv, cvn, vol, n_cells, n_pts, dt,
         div_raw[i] = 0.0
     end
     divergence_from_velocity(ctv, cvn, ux_star, uy_star, div_raw, n_cells)
-    vec_scale(div_raw, 1.0 / dt, b_full, n_pts)
+    # The pressure system is solved through the SAME assembled stiffness
+    # matrix (a_val/hier) as mg_driver.jl's Poisson solver, which
+    # represents -Laplace (verified: solve_poisson(f_func=+f) matches a
+    # manufactured -Laplace(u)=f solution to within P1 discretization
+    # error). The target equation here is Laplace(p) = div(u*)/dt, i.e.
+    # -Laplace(p) = -div(u*)/dt, so the right-hand side handed to that
+    # same -Laplace operator must be NEGATIVE div(u*)/dt, not positive --
+    # passing +div(u*)/dt (as an earlier version of this function did)
+    # solves for -p instead of p, which flips the projection into a
+    # divergence-*adding* correction and blows up within a few steps
+    # regardless of dt (confirmed: an isolated predictor-only run, with
+    # no pressure correction at all, stays perfectly stable, and shrinking
+    # dt by 100x did not change the blow-up rate -- both point away from
+    # an explicit-stability issue and squarely at a sign error here).
+    vec_scale(div_raw, -1.0 / dt, b_full, n_pts)
     gather_values(b_full, interior_list, rhs_int, n_int)
 
     if use_fmg
@@ -443,8 +489,13 @@ end
 function init_output_file!(output_file, xy, ctv, n_pts, n_cells)
     isfile(output_file) && rm(output_file)
     h5open(output_file, "w") do fid
-        write(fid, "points", xy)
-        write(fid, "cell_to_vertex", ctv .- 1)   # store 0-based, matching writer.py's convention
+        # h5write_c (see mg_driver.jl) keeps these datasets' on-disk shape
+        # equal to their Julia shape ((n_pts,2), (n_cells,3)) rather than
+        # HDF5.jl's default axis-reversed layout, so this file is
+        # consistent with writer.py's convention and with load_snapshot
+        # below (and any external tool that opens it).
+        h5write_c(fid, "points", xy)
+        h5write_c(fid, "cell_to_vertex", ctv .- 1)   # store 0-based, matching writer.py's convention
         create_group(fid, "steps")
     end
     return nothing

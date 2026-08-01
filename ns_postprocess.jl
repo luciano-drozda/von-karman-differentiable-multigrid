@@ -136,8 +136,12 @@ function load_snapshot(output_file, step)
     ux = Float64[]; uy = Float64[]; p = Float64[]; vort = Float64[]
     t = 0.0
     h5open(output_file, "r") do fid
-        xy = read(fid, "points")
-        ctv = read(fid, "cell_to_vertex")
+        # h5read_c (from mg_driver.jl, pulled in transitively via
+        # ns_driver.jl -> mg_driver.jl) undoes HDF5.jl's axis-order
+        # reversal for these 2-D datasets; see its comment in
+        # mg_driver.jl. ux/uy/p/vorticity are 1-D and unaffected.
+        xy = h5read_c(fid, "points")
+        ctv = h5read_c(fid, "cell_to_vertex")
         g = fid["steps/step_$step"]
         ux = read(g, "ux")
         uy = read(g, "uy")

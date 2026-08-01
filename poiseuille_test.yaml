@@ -1,0 +1,3 @@
+mesh_type: gridsplit
+box_length:  [4.0, 1.0]
+n_divisions: [16, 20]

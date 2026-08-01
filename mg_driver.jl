@@ -88,6 +88,46 @@ end
 # Mesh reading
 # ----------------------------------------------------------------------
 
+# HDF5.jl reads (and writes) a multi-dimensional dataset with its axis
+# ORDER reversed relative to how h5py/numpy declared it: a dataset that
+# is (n, m) in the file (row-major, as every writer.py/h5py dataset is)
+# comes back from `read` as a Julia array of size (m, n), with indices
+# reversed too -- raw[j, i] (Julia, 1-based) == file_array[i-1, j-1]
+# (numpy, 0-based) -- NOT raw[i,j] as a naive port of Python indexing
+# code would assume. This was checked directly against a real writer.py
+# .h5 file: reading /cell_to_vertex (numpy shape (n_cells,3)) back with
+# HDF5.jl gives size (3, n_cells), and only a full permutedims(raw,
+# reverse(1:ndims(raw))) recovers element-for-element agreement with
+# h5py's array. 1-D datasets are unaffected (reversing one axis is a
+# no-op). This helper applies that correction once, right after every
+# multi-dimensional `read`, so every function below this point can index
+# results the same way the file's own (n, m, ...) documented shape
+# suggests.
+function h5read_c(fid, name)
+    raw = read(fid, name)
+    if ndims(raw) <= 1
+        return raw
+    end
+    return permutedims(raw, collect(ndims(raw):-1:1))
+end
+
+# Write-side counterpart of h5read_c: writes `arr` (with Julia's usual
+# (n, m, ...) shape/indexing) so the resulting HDF5 dataset has that SAME
+# (n, m, ...) shape when read back by h5py/numpy or any other row-major
+# tool -- i.e. so files this codebase writes stay compatible with
+# writer.py's documented schema instead of silently storing everything
+# axis-reversed. Without this, e.g. `write(fid, "points", xy)` for a
+# Julia `xy` of size (n_pts, 2) produces a file dataset of shape
+# (2, n_pts), not (n_pts, 2) (verified directly: see h5read_c's comment).
+function h5write_c(fid, name, arr)
+    if ndims(arr) <= 1
+        write(fid, name, arr)
+    else
+        write(fid, name, permutedims(arr, collect(ndims(arr):-1:1)))
+    end
+    return nothing
+end
+
 # Reads the fields this solver needs from a writer.py-schema HDF5 mesh
 # file: /points (n_pts x 3, z discarded), /cell_to_vertex (n_cells x 3,
 # 0-based in the file), /vertex_vol (n_pts,), /boundary/point_markers
@@ -104,10 +144,10 @@ function read_mesh(filename)
     vol_raw = Float64[]
     marker_raw = Int64[]
     h5open(filename, "r") do fid
-        points_raw = read(fid, "points")
-        ctv_raw = read(fid, "cell_to_vertex")
-        vol_raw = read(fid, "vertex_vol")
-        marker_raw = read(fid, "boundary/point_markers")
+        points_raw = h5read_c(fid, "points")
+        ctv_raw = h5read_c(fid, "cell_to_vertex")
+        vol_raw = h5read_c(fid, "vertex_vol")
+        marker_raw = h5read_c(fid, "boundary/point_markers")
     end
     n_pts = size(points_raw, 1)
     n_cells = size(ctv_raw, 1)

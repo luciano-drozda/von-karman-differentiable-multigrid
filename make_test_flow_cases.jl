@@ -45,7 +45,14 @@
 using HDF5
 using Printf
 
-include("make_test_mesh.jl")   # for make_grid_mesh
+# make_test_mesh.jl (make_grid_mesh) was referenced by this file but not
+# provided in this environment -- see the CLI section at the bottom for
+# what that means in practice. Loaded conditionally so the rest of this
+# file (in particular run_poiseuille_test/run_taylor_green_test, which
+# never call make_grid_mesh directly) still works without it; only
+# write_ns_test_mesh needs it, and only if you actually call that
+# function.
+isfile("make_test_mesh.jl") && include("make_test_mesh.jl")   # for make_grid_mesh
 include("ns_driver.jl")        # also pulls in mg_driver.jl, mg_kernels.jl, ns_kernels.jl
 
 # ----------------------------------------------------------------------
@@ -169,11 +176,19 @@ function write_ns_test_mesh(filename, nx, ny, lx, ly)
 
     isfile(filename) && rm(filename)
     h5open(filename, "w") do fid
-        write(fid, "points", points)
-        write(fid, "cell_to_vertex", ctv)
-        write(fid, "cell_to_edge", cell_to_edge)
-        write(fid, "cell_vertex_normal", cvn)
-        write(fid, "vertex_to_vertex", edges)
+        # h5write_c (defined in mg_driver.jl, pulled in via
+        # include("ns_driver.jl") above) stores these multi-dimensional
+        # datasets with the same (n, ...) shape a real writer.py/h5py file
+        # would have, rather than HDF5.jl's default axis-reversed layout
+        # -- see its comment in mg_driver.jl. This matters here because
+        # this file's whole point is to stand in for a real writer.py
+        # mesh; without it, read_mesh_ns (now fixed to expect
+        # writer.py's real on-disk convention) would misread it.
+        h5write_c(fid, "points", points)
+        h5write_c(fid, "cell_to_vertex", ctv)
+        h5write_c(fid, "cell_to_edge", cell_to_edge)
+        h5write_c(fid, "cell_vertex_normal", cvn)
+        h5write_c(fid, "vertex_to_vertex", edges)
         write(fid, "vertex_vol", vol)
         g = create_group(fid, "boundary")
         write(g, "point_markers", Int32.(marker))
@@ -434,12 +449,23 @@ end
 # ----------------------------------------------------------------------
 
 if abspath(PROGRAM_FILE) == @__FILE__
+    # make_test_mesh.jl (the hand-rolled gridsplit stand-in this file's
+    # header describes) was not available in this environment, and
+    # writer.py's real meshpy/Triangle dependency turned out to be
+    # installable after all -- so, per the task's own suggestion, this
+    # CLI now runs the validation cases against REAL writer.py-generated
+    # gridsplit meshes (see poiseuille_test.yaml / taylor_green_test.yaml
+    # and `python3 writer.py <that>.yaml`) instead of write_ns_test_mesh's
+    # in-memory stand-in. run_poiseuille_test/run_taylor_green_test only
+    # ever take a mesh_file path and call read_mesh_ns on it, so this is a
+    # drop-in swap; write_ns_test_mesh/build_edges/build_cell_to_edge/
+    # build_cell_vertex_normal/build_edge_markers above are left in place
+    # (and still correct, now with h5write_c) for anyone who does get
+    # make_test_mesh.jl and wants the original standalone path.
     println("Poiseuille case:")
-    write_ns_test_mesh("poiseuille_test.h5", 16, 20, 4.0, 1.0)
     run_poiseuille_test("poiseuille_test.h5", 1.0, 0.05, 2.0e-3, 4000)
 
     println()
     println("Taylor-Green case:")
-    write_ns_test_mesh("taylor_green_test.h5", 32, 32, 1.0, 1.0)
     run_taylor_green_test("taylor_green_test.h5", 1.0, 0.05, 1.0e-3, 500)
 end
