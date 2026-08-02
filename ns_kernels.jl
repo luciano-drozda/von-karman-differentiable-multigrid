@@ -90,17 +90,60 @@ end
 
 # divergence_from_velocity(cell_to_vertex, cell_vertex_normal, ux, uy, div_u, n_cells)
 #
-# Vertex-centered discrete divergence: for each cell, forms the
-# cell-average velocity and contracts it against each of the cell's
-# three dual-normal vectors, scatter-adding the result into div_u. Used
-# to build the pressure-Poisson right-hand side div(u*) from the
+# Vertex-centered discrete divergence. For each cell, this contracts the
+# cell's ACTUAL per-vertex nodal velocities (not a cell average) against
+# cell_vertex_normal, using the standard P1 finite-element divergence
+# formula, and scatter-adds the SAME resulting value into all three of
+# the cell's vertices (not weighted differently per vertex). Used to
+# build the pressure-Poisson right-hand side div(u*) from the
 # provisional (pre-projection) velocity. div_u is assumed
 # zero-initialized by the caller on entry.
+#
+# This is an exact reformulation, not an approximation: for a cell with
+# CCW-ordered vertices v0,v1,v2, connecting the centroid to the three
+# edge midpoints splits the cell into three EQUAL-area (1/3 each)
+# "kite" quadrilaterals, one enclosing each vertex (each kite's
+# boundary is that vertex's own two half-edges to its neighboring edge
+# midpoints, plus the two fan segments through the centroid). Since
+# div(u) is constant over a cell for any field affine in x,y, the
+# closed-boundary flux integral of u over ANY one of those three
+# equal-area kites is identically div(u)_cell * (Area_cell/3) --
+# the SAME value for all three kites, regardless of which vertex they
+# surround. div(u)_cell itself is the standard P1 formula div(u)_cell =
+# (1/(2*Area)) * Sum_k (u_k . S_k), where S_k is the FULL (un-halved)
+# rotated edge opposite vertex k -- and cell_vertex_normal already
+# stores each S_k at half scale, so Area cancels analytically, leaving
+# div(u)_cell * (Area/3) = -(1/3) * Sum_k (u_k . cell_vertex_normal_k).
+# (The leading minus sign comes from the sign convention
+# cell_vertex_normal/writer.py's S_k use, cross-checked directly against
+# the known-correct P1 gradient-of-hat-function formula.)
+#
+# Because this per-cell contribution is the TRUE closed boundary
+# integral of every one of the cell's three kites (not an open,
+# partial one), no separate boundary treatment is needed: an internal
+# mesh edge is shared by exactly two cells, and the two cells' kite
+# boundaries along that shared edge are the same physical segment
+# walked in opposite directions (guaranteed by consistent CCW cell
+# orientation), so they cancel exactly when scatter-added into the
+# shared vertex -- leaving only the boundary-facing edges' own kite
+# segments, which are already fully included in their single owning
+# cell's contribution. This was confirmed directly: earlier versions of
+# this file computed a cell-AVERAGE state (not per-vertex nodal values)
+# scattered via S_k weighted differently per vertex, plus a supplementary
+# boundary-only closure term; that combination was measurably exact at
+# every INTERIOR vertex (many incident cells' errors cancel in
+# aggregate) and at boundary vertices with enough incident cells for the
+# same cancellation to kick in, but left an O(1), NON-mesh-convergent
+# residual at the 4 mesh corners (1 incident cell, no cancellation
+# partner) -- confirmed via a numerical line-integral reference on a
+# generic non-degenerate triangle that the cell-average-based per-cell
+# contribution was simply not the exact closed-kite value, unlike this
+# per-vertex-nodal-value formula, which is.
 #
 # cell_to_vertex: n_cells x 3 array, global vertex index of each cell's
 #                 three local vertices (1-based)
 # cell_vertex_normal: n_cells x 3 x 2 array of per-vertex dual-normal
-#                      vectors, as in scatter_convective_flux
+#                      vectors, as described above
 # ux: x-velocity at every vertex, length n_pts
 # uy: y-velocity at every vertex, length n_pts
 # div_u: output array, length n_pts, accumulated in place
@@ -110,32 +153,35 @@ function divergence_from_velocity(cell_to_vertex, cell_vertex_normal, ux, uy, di
         v1 = cell_to_vertex[c, 1]
         v2 = cell_to_vertex[c, 2]
         v3 = cell_to_vertex[c, 3]
-        ux_avg = (ux[v1] + ux[v2] + ux[v3]) / 3.0
-        uy_avg = (uy[v1] + uy[v2] + uy[v3]) / 3.0
         nx1 = cell_vertex_normal[c, 1, 1]
         ny1 = cell_vertex_normal[c, 1, 2]
-        div_u[v1] = div_u[v1] + ux_avg * nx1 + uy_avg * ny1
         nx2 = cell_vertex_normal[c, 2, 1]
         ny2 = cell_vertex_normal[c, 2, 2]
-        div_u[v2] = div_u[v2] + ux_avg * nx2 + uy_avg * ny2
         nx3 = cell_vertex_normal[c, 3, 1]
         ny3 = cell_vertex_normal[c, 3, 2]
-        div_u[v3] = div_u[v3] + ux_avg * nx3 + uy_avg * ny3
+        cell_div = -(ux[v1] * nx1 + uy[v1] * ny1 +
+                     ux[v2] * nx2 + uy[v2] * ny2 +
+                     ux[v3] * nx3 + uy[v3] * ny3) / 3.0
+        div_u[v1] = div_u[v1] + cell_div
+        div_u[v2] = div_u[v2] + cell_div
+        div_u[v3] = div_u[v3] + cell_div
     end
     return nothing
 end
 
 # gradient_from_scalar(cell_to_vertex, cell_vertex_normal, p, grad_x, grad_y, n_cells)
 #
-# Vertex-centered discrete gradient: for each cell, forms the
-# cell-average of a scalar field and scatters it, weighted by each of
-# the cell's three dual-normal vectors, into grad_x/grad_y. Built from
-# the same per-cell-average-and-dual-normal-contraction pattern as
-# divergence_from_velocity, so the two operators are assembled from
-# consistent geometric data. Both this kernel and
-# divergence_from_velocity produce raw scatter sums (an integral over
-# each vertex's dual cell); the caller divides by lumped vertex volume
-# afterward to turn them into pointwise rates. grad_x and grad_y are
+# Vertex-centered discrete gradient. Same exact reformulation as
+# divergence_from_velocity above (see that function's docstring for the
+# full derivation): each cell contracts its three ACTUAL per-vertex
+# nodal values of p (not a cell average) against cell_vertex_normal via
+# the standard P1 gradient formula, and scatter-adds the SAME resulting
+# vector into all three of the cell's vertices. This is the true closed
+# boundary-flux integral of each of the cell's three equal-area (1/3)
+# vertex "kites", so it needs no separate boundary closure -- internal
+# mesh edges' kite segments cancel automatically between the two cells
+# sharing them, and boundary edges' segments are already fully included
+# in their one owning cell's contribution. grad_x and grad_y are
 # assumed zero-initialized by the caller on entry.
 #
 # cell_to_vertex: n_cells x 3 array, global vertex index of each cell's
@@ -151,32 +197,37 @@ function gradient_from_scalar(cell_to_vertex, cell_vertex_normal, p, grad_x, gra
         v1 = cell_to_vertex[c, 1]
         v2 = cell_to_vertex[c, 2]
         v3 = cell_to_vertex[c, 3]
-        p_avg = (p[v1] + p[v2] + p[v3]) / 3.0
         nx1 = cell_vertex_normal[c, 1, 1]
         ny1 = cell_vertex_normal[c, 1, 2]
-        grad_x[v1] = grad_x[v1] + p_avg * nx1
-        grad_y[v1] = grad_y[v1] + p_avg * ny1
         nx2 = cell_vertex_normal[c, 2, 1]
         ny2 = cell_vertex_normal[c, 2, 2]
-        grad_x[v2] = grad_x[v2] + p_avg * nx2
-        grad_y[v2] = grad_y[v2] + p_avg * ny2
         nx3 = cell_vertex_normal[c, 3, 1]
         ny3 = cell_vertex_normal[c, 3, 2]
-        grad_x[v3] = grad_x[v3] + p_avg * nx3
-        grad_y[v3] = grad_y[v3] + p_avg * ny3
+        cell_grad_x = -(p[v1] * nx1 + p[v2] * nx2 + p[v3] * nx3) / 3.0
+        cell_grad_y = -(p[v1] * ny1 + p[v2] * ny2 + p[v3] * ny3) / 3.0
+        grad_x[v1] = grad_x[v1] + cell_grad_x
+        grad_x[v2] = grad_x[v2] + cell_grad_x
+        grad_x[v3] = grad_x[v3] + cell_grad_x
+        grad_y[v1] = grad_y[v1] + cell_grad_y
+        grad_y[v2] = grad_y[v2] + cell_grad_y
+        grad_y[v3] = grad_y[v3] + cell_grad_y
     end
     return nothing
 end
 
+
 # scatter_vorticity_flux(cell_to_vertex, cell_vertex_normal, ux, uy, vort_raw, n_cells)
 #
 # Raw (undivided) scatter sum for the vorticity omega = d(uy)/dx -
-# d(ux)/dy, built with the same per-cell-average-and-dual-normal
-# pattern as gradient_from_scalar applied separately to ux and uy and
-# then combined, but accumulated directly into one output array. The
-# caller divides vort_raw by lumped vertex volume to obtain the
-# pointwise vorticity field. vort_raw is assumed zero-initialized by the
-# caller on entry.
+# d(ux)/dy. Same exact reformulation as divergence_from_velocity and
+# gradient_from_scalar above (see divergence_from_velocity's docstring
+# for the full derivation): each cell contracts its three actual
+# per-vertex nodal (ux, uy) values against cell_vertex_normal via the
+# standard P1 formula for d(uy)/dx and d(ux)/dy separately, combines
+# them into the cell's constant vorticity, and scatter-adds the SAME
+# value into all three of the cell's vertices. No separate boundary
+# closure is needed, for the same reason as the other two operators.
+# vort_raw is assumed zero-initialized by the caller on entry.
 #
 # cell_to_vertex: n_cells x 3 array, global vertex index of each cell's
 #                 three local vertices (1-based)
@@ -191,17 +242,118 @@ function scatter_vorticity_flux(cell_to_vertex, cell_vertex_normal, ux, uy, vort
         v1 = cell_to_vertex[c, 1]
         v2 = cell_to_vertex[c, 2]
         v3 = cell_to_vertex[c, 3]
-        ux_avg = (ux[v1] + ux[v2] + ux[v3]) / 3.0
-        uy_avg = (uy[v1] + uy[v2] + uy[v3]) / 3.0
         nx1 = cell_vertex_normal[c, 1, 1]
         ny1 = cell_vertex_normal[c, 1, 2]
-        vort_raw[v1] = vort_raw[v1] + uy_avg * nx1 - ux_avg * ny1
         nx2 = cell_vertex_normal[c, 2, 1]
         ny2 = cell_vertex_normal[c, 2, 2]
-        vort_raw[v2] = vort_raw[v2] + uy_avg * nx2 - ux_avg * ny2
         nx3 = cell_vertex_normal[c, 3, 1]
         ny3 = cell_vertex_normal[c, 3, 2]
-        vort_raw[v3] = vort_raw[v3] + uy_avg * nx3 - ux_avg * ny3
+        duy_dx = -(uy[v1] * nx1 + uy[v2] * nx2 + uy[v3] * nx3) / 3.0
+        dux_dy = -(ux[v1] * ny1 + ux[v2] * ny2 + ux[v3] * ny3) / 3.0
+        cell_vort = duy_dx - dux_dy
+        vort_raw[v1] = vort_raw[v1] + cell_vort
+        vort_raw[v2] = vort_raw[v2] + cell_vort
+        vort_raw[v3] = vort_raw[v3] + cell_vort
+    end
+    return nothing
+end
+
+# ----------------------------------------------------------------------
+# Boundary closure for scatter_convective_flux.
+#
+# divergence_from_velocity, gradient_from_scalar, and
+# scatter_vorticity_flux (above) are all built from the cell's ACTUAL
+# per-vertex nodal values via the exact P1 formula, scatter-adding the
+# SAME cell-constant result to all three of a cell's vertices -- this is
+# the true closed boundary-flux integral of every vertex's 1/3-area
+# "kite" within that cell (see divergence_from_velocity's docstring for
+# the full derivation), so none of them need any separate boundary
+# treatment; internal-edge kite segments cancel automatically between
+# the two cells sharing them, and boundary-edge segments are already
+# fully included in their one owning cell's contribution.
+#
+# scatter_convective_flux does NOT use that same construction: by
+# design (a central, upwind-free scheme for the nonlinear convective
+# term) it computes one CELL-AVERAGE flux state per cell and contracts
+# it against each vertex's OWN dual-normal vector (different per
+# vertex, not scattered uniformly) -- this is intentionally a
+# face-flux-difference scheme, not a closed-region reconstruction, and
+# changing it would change the numerical method, not just fix a
+# consistency bug. Because it keeps the older per-vertex-varying
+# construction, it still has the same missing-piece-at-boundary-
+# vertices issue the other three operators used to have (see the
+# now-removed scatter_boundary_gradient/divergence/vorticity_closure
+# functions' history for the mechanism): a boundary vertex's dual cell
+# is closed by cell_vertex_normal's "interior-fan" segments PLUS two
+# more that run along the physical domain boundary itself, from the
+# vertex to the midpoint of each of its two incident boundary edges,
+# and cell_vertex_normal has no data for those.
+#
+# The function below adds exactly that missing piece, for every
+# boundary edge (box faces AND obstacle surfaces -- any edge_marker !=
+# 0; see ns_driver.jl's all_boundary_edge_arrays). For boundary edge
+# (va, vb) -- with (va, vb) given in the CCW-consistent direction
+# all_boundary_edge_arrays constructs, NOT an arbitrary/sorted order;
+# see that function's docstring for why the direction matters here --
+# va's own half-segment (va to the edge midpoint) integrates a LINEAR
+# state f(t) = f(va) + t*(f(vb)-f(va)) over t in [0, 0.5], giving
+# (3*f(va)+f(vb))/4 when combined with the FULL edge vector 2*edge_normal
+# (edge_normal is stored at cell_vertex_normal's half scale); vb's own
+# half-segment (midpoint to vb) integrates t in [0.5, 1], giving
+# (f(va)+3*f(vb))/4. This weighting is exact for any FIELD that is
+# affine along the edge (confirmed both analytically and against
+# numerical line-integral quadrature on a generic non-axis-aligned test
+# segment) -- but scatter_convective_flux's flux state (ux*ux, ux*uy,
+# uy*uy) is quadratic in the fields, so no single closed-form weighting
+# is exact for it in general (the same limitation the interior
+# cell-average scheme already has, by design). The closure below still
+# uses this same near-vertex-weighted (3:1) state, rather than a flat
+# average, for consistency with the interior scheme's spirit and to
+# avoid a spurious, non-mesh-convergent artifact at low-connectivity
+# boundary vertices (particularly the 4 mesh corners, where only a
+# single cell is incident and there is no neighboring cell for a flat
+# average's error to cancel against); it is not claimed to be exact.
+# ----------------------------------------------------------------------
+
+# scatter_boundary_convective_closure(edge_to_vertex, edge_normal, ux, uy, res_ux, res_uy, n_edges)
+#
+# Boundary closure for scatter_convective_flux. See the block comment
+# above.
+#
+# edge_to_vertex: n_edges x 2 array, global vertex indices of each
+#                 boundary edge's two endpoints (1-based), in the
+#                 CCW-consistent direction all_boundary_edge_arrays
+#                 constructs
+# edge_normal: n_edges x 2 array, this edge's owning cell's dual-normal
+#              vector at the local vertex opposite the edge, outward
+#              from the domain, at median-dual (halved) scale
+# ux: x-velocity at every vertex, length n_pts
+# uy: y-velocity at every vertex, length n_pts
+# res_ux: output array, length n_pts, accumulated in place
+# res_uy: output array, length n_pts, accumulated in place
+# n_edges: number of boundary edges
+function scatter_boundary_convective_closure(edge_to_vertex, edge_normal, ux, uy, res_ux, res_uy, n_edges)
+    for e = 1:n_edges
+        va = edge_to_vertex[e, 1]
+        vb = edge_to_vertex[e, 2]
+        nx = edge_normal[e, 1]
+        ny = edge_normal[e, 2]
+
+        ux_near_va = (3.0 * ux[va] + ux[vb]) / 4.0
+        uy_near_va = (3.0 * uy[va] + uy[vb]) / 4.0
+        fxx_a = ux_near_va * ux_near_va
+        fxy_a = ux_near_va * uy_near_va
+        fyy_a = uy_near_va * uy_near_va
+        res_ux[va] = res_ux[va] + fxx_a * nx + fxy_a * ny
+        res_uy[va] = res_uy[va] + fxy_a * nx + fyy_a * ny
+
+        ux_near_vb = (ux[va] + 3.0 * ux[vb]) / 4.0
+        uy_near_vb = (uy[va] + 3.0 * uy[vb]) / 4.0
+        fxx_b = ux_near_vb * ux_near_vb
+        fxy_b = ux_near_vb * uy_near_vb
+        fyy_b = uy_near_vb * uy_near_vb
+        res_ux[vb] = res_ux[vb] + fxx_b * nx + fxy_b * ny
+        res_uy[vb] = res_uy[vb] + fxy_b * nx + fyy_b * ny
     end
     return nothing
 end

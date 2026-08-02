@@ -212,11 +212,116 @@ function obstacle_traction_arrays(cell_to_edge, cvn, edge_to_vertex, edge_marker
         edge_normal_sel[k, 2] = cvn[c, kk, 2]
     end
 
-    # NOTE: the sign of this normal (outward from the fluid domain, i.e.
-    # pointing into the obstacle) has not been checked end-to-end against
-    # a reference Cd/Cl -- flip the sign in the caller's force
-    # normalization if the Schafer-Turek validation run comes out negated.
+    # This normal is outward from the fluid domain, i.e. it points into
+    # the obstacle -- confirmed against a von Karman smoke test at Re=100
+    # (Cd came out negative, unphysical for a bluff body, until the sign
+    # was flipped in the drag/lift normalization at this function's call
+    # site; see the comment there).
     return edge_to_vertex_sel, edge_normal_sel, n_sel
+end
+
+# Same reconstruction as obstacle_traction_arrays, but for EVERY boundary
+# edge (edge_marker != 0 -- every box face AND every obstacle surface),
+# not just one obstacle's marker. Feeds ns_kernels.jl's
+# scatter_boundary_*_closure functions, which close the median-dual
+# control volume of every boundary vertex (see those functions'
+# docstrings in ns_kernels.jl for why gradient_from_scalar,
+# divergence_from_velocity, scatter_vorticity_flux, and
+# scatter_convective_flux are all incomplete at boundary vertices without
+# this).
+#
+# Returns (edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges).
+# Selects EVERY boundary edge (edge_marker != 0, i.e. the whole physical
+# domain boundary: box faces AND obstacle surfaces) and returns their
+# two-vertex connectivity plus outward dual-normal vectors, at the same
+# median-dual (halved) scale as cvn. Used to close the median-dual
+# control volumes of boundary vertices for gradient_from_scalar,
+# divergence_from_velocity, scatter_vorticity_flux, and
+# scatter_convective_flux -- see ns_kernels.jl's
+# scatter_boundary_*_closure functions and their docstrings for why this
+# closure is needed and for the derivation of the asymmetric (3:1)
+# near-vertex weighting those functions use.
+#
+# IMPORTANT: (va, vb) is NOT simply copied from edge_to_vertex (which is
+# canonically sorted / arbitrarily ordered, with no relationship to
+# either vertex's role in the median-dual construction). The asymmetric
+# closure weighting needs to know, for each boundary edge, which
+# endpoint is that edge's "opening" spoke (the cell's kite boundary
+# walks FROM that vertex TO the edge midpoint) and which is its
+# "closing" spoke (walks FROM the midpoint TO that vertex) -- getting
+# this backwards flips the sign of the near-vertex weighting and was
+# confirmed, by direct comparison against a numerical line-integral
+# reference on a generic non-degenerate triangle, to reproduce the
+# wrong value.
+#
+# This direction is determined by the CELL's own local vertex order
+# (1,2,3), which cell_vertex_normal (cvn) is itself built from and is
+# always CCW (writer.py enforces this at mesh-generation time). Walking
+# the cell's boundary CCW (1->2->3->1) gives the correct direction for
+# each of its three edges -- but the local_pairs convention used
+# elsewhere in this codebase to enumerate a cell's edges,
+# [(1,2),(1,3),(2,3)] (matching Python's itertools.combinations, which
+# cell_to_edge/writer.py were built from), is CCW-consistent for the
+# first and third pairs but BACKWARDS for the middle one: the (1,3)
+# pair's true CCW walk is 3->1, not 1->3 (equivalently: going around
+# 1->2->3->1, the edge between vertices 1 and 3 is crossed on the
+# 3->1 leg, not a 1->3 leg). This was cross-checked directly against
+# cell_vertex_normal's own construction (S_k = Rot90 of the edge
+# opposite local vertex k), which already has to get this right to
+# produce a consistently-oriented outward normal, and reproduced here
+# for the endpoint order rather than just the normal:
+#   local edge (1,2) (opposite vertex 3): CCW direction is 1 -> 2
+#   local edge (1,3) (opposite vertex 2): CCW direction is 3 -> 1
+#   local edge (2,3) (opposite vertex 1): CCW direction is 2 -> 3
+#
+# Returns (edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges).
+function all_boundary_edge_arrays(cell_to_edge, cvn, edge_to_vertex, edge_marker, cell_to_vertex, n_cells, n_edges)
+    local_vertex_opposite = [3, 2, 1]
+
+    edge_owner_cell = zeros(Int64, n_edges)
+    edge_owner_local = zeros(Int64, n_edges)
+    for c = 1:n_cells
+        for e = 1:3
+            ge = cell_to_edge[c, e]
+            edge_owner_cell[ge] = c
+            edge_owner_local[ge] = e
+        end
+    end
+
+    sel_edges = Int64[]
+    for ge = 1:n_edges
+        if edge_marker[ge] != 0
+            push!(sel_edges, ge)
+        end
+    end
+    n_sel = length(sel_edges)
+
+    edge_to_vertex_bnd = Array{Int64}(undef, n_sel, 2)
+    edge_normal_bnd = Array{Float64}(undef, n_sel, 2)
+    for k = 1:n_sel
+        ge = sel_edges[k]
+        c = edge_owner_cell[ge]
+        e = edge_owner_local[ge]
+        kk = local_vertex_opposite[e]
+
+        if e == 1
+            va = cell_to_vertex[c, 1]
+            vb = cell_to_vertex[c, 2]
+        elseif e == 2
+            va = cell_to_vertex[c, 3]
+            vb = cell_to_vertex[c, 1]
+        else
+            va = cell_to_vertex[c, 2]
+            vb = cell_to_vertex[c, 3]
+        end
+
+        edge_to_vertex_bnd[k, 1] = va
+        edge_to_vertex_bnd[k, 2] = vb
+        edge_normal_bnd[k, 1] = cvn[c, kk, 1]
+        edge_normal_bnd[k, 2] = cvn[c, kk, 2]
+    end
+
+    return edge_to_vertex_bnd, edge_normal_bnd, n_sel
 end
 
 # ----------------------------------------------------------------------
@@ -318,12 +423,14 @@ end
 # pressure) at the given velocity field. Every array here is caller-
 # preallocated scratch, reused every stage/step.
 function momentum_rhs!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
-                        ux, uy, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy)
+                        ux, uy, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
+                        edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     for i = 1:n_pts
         res_ux[i] = 0.0
         res_uy[i] = 0.0
     end
     scatter_convective_flux(ctv, cvn, ux, uy, res_ux, res_uy, n_cells)
+    scatter_boundary_convective_closure(edge_to_vertex_bnd, edge_normal_bnd, ux, uy, res_ux, res_uy, n_bnd_edges)
     csr_matvec(a_ptr, a_col, a_val, ux, diff_ux, n_pts)
     csr_matvec(a_ptr, a_col, a_val, uy, diff_uy, n_pts)
 
@@ -347,17 +454,20 @@ function predictor_step!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
                           ux, uy, ux_star, uy_star, ux_stage, uy_stage,
                           rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
                           tmp_ux, tmp_uy,
-                          ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+                          ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc,
+                          edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     # stage 1
     momentum_rhs!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
-                  ux, uy, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy)
+                  ux, uy, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
+                  edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     vec_axpy(dt, rhs_ux, ux, ux_stage, n_pts)
     vec_axpy(dt, rhs_uy, uy, uy_stage, n_pts)
     apply_velocity_bc!(ux_stage, uy_stage, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
 
     # stage 2
     momentum_rhs!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
-                  ux_stage, uy_stage, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy)
+                  ux_stage, uy_stage, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
+                  edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     vec_axpy(dt, rhs_ux, ux, tmp_ux, n_pts)
     vec_axpy(dt, rhs_uy, uy, tmp_uy, n_pts)
     rk_combine(0.5, ux_stage, 0.5, tmp_ux, ux_star, n_pts)
@@ -376,7 +486,8 @@ function pressure_correction!(ctv, cvn, vol, n_cells, n_pts, dt,
                                div_raw, b_full, rhs_int, p_int,
                                gx_raw, gy_raw, gx, gy,
                                hier, interior_list, boundary_list, n_int, n_bnd,
-                               nu1, nu2, gamma, use_fmg, n_vcycles)
+                               nu1, nu2, gamma, use_fmg, n_vcycles,
+                               edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     for i = 1:n_pts
         div_raw[i] = 0.0
     end
@@ -435,17 +546,20 @@ function time_step!(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
                      ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc,
                      div_raw, b_full, rhs_int, p_int, gx_raw, gy_raw, gx, gy,
                      hier, interior_list, boundary_list, n_int, n_bnd,
-                     nu1, nu2, gamma, n_vcycles, use_fmg)
+                     nu1, nu2, gamma, n_vcycles, use_fmg,
+                     edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     predictor_step!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu, dt,
                     ux, uy, ux_star, uy_star, ux_stage, uy_stage,
                     rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
-                    tmp_ux, tmp_uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+                    tmp_ux, tmp_uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc,
+                    edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
 
     pressure_correction!(ctv, cvn, vol, n_cells, n_pts, dt,
                          ux_star, uy_star, ux, uy, p_full,
                          div_raw, b_full, rhs_int, p_int, gx_raw, gy_raw, gx, gy,
                          hier, interior_list, boundary_list, n_int, n_bnd,
-                         nu1, nu2, gamma, use_fmg, n_vcycles)
+                         nu1, nu2, gamma, use_fmg, n_vcycles,
+                         edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
 
     apply_velocity_bc!(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
     return nothing
@@ -457,7 +571,8 @@ end
 # divide pattern.
 # ----------------------------------------------------------------------
 
-function compute_vorticity!(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort)
+function compute_vorticity!(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort,
+                             edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     for i = 1:n_pts
         vort_raw[i] = 0.0
     end
@@ -468,7 +583,8 @@ end
 
 # Gradient of a single scalar nodal field (used for both ux and uy to
 # build the velocity-gradient components surface_traction needs).
-function compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, field, gx_raw, gy_raw, gx, gy)
+function compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, field, gx_raw, gy_raw, gx, gy,
+                                   edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     for i = 1:n_pts
         gx_raw[i] = 0.0
         gy_raw[i] = 0.0
@@ -543,6 +659,9 @@ function run_von_karman(mesh_file, re, u_inf, d, dt, n_steps, output_every;
     edge_to_vertex_sel, edge_normal_sel, n_sel =
         obstacle_traction_arrays(cell_to_edge, cvn, edge_to_vertex, edge_marker, obstacle_marker, n_cells, n_edges)
 
+    edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges =
+        all_boundary_edge_arrays(cell_to_edge, cvn, edge_to_vertex, edge_marker, ctv, n_cells, n_edges)
+
     if verbose
         n_levels = hier[1]
         @printf("pressure multigrid: %d levels, nu = %.4g (Re = %.1f), %d obstacle edges\n",
@@ -602,22 +721,36 @@ function run_von_karman(mesh_file, re, u_inf, d, dt, n_steps, output_every;
                   ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc,
                   div_raw, b_full, rhs_int, p_int, gx_raw, gy_raw, gx, gy,
                   hier, interior_list, boundary_list, n_int, n_bnd,
-                  nu1, nu2, gamma, n_vcycles, use_fmg)
+                  nu1, nu2, gamma, n_vcycles, use_fmg,
+                  edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
         t += dt
 
         # force history is computed every step (needed for a clean
         # Strouhal-number FFT later); full-field snapshots are only
         # written every output_every steps to keep I/O cheap
-        compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, ux, gx_raw, gy_raw, dudx, dudy)
-        compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, uy, gx_raw, gy_raw, dvdx, dvdy)
+        compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, ux, gx_raw, gy_raw, dudx, dudy,
+                                 edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
+        compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, uy, gx_raw, gy_raw, dvdx, dvdy,
+                                 edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
         surface_traction(edge_to_vertex_sel, edge_normal_sel, p_full, dudx, dudy, dvdx, dvdy, nu,
                          fx_out, fy_out, n_sel)
-        drag = 2.0 * fx_out[1] / (u_inf * u_inf * d)
-        lift = 2.0 * fy_out[1] / (u_inf * u_inf * d)
+        # edge_normal_sel is outward from the FLUID domain, i.e. it points
+        # INTO the obstacle (same convention verified against the box
+        # boundary in all_boundary_edge_arrays' closure identity). So
+        # surface_traction's sigma*n with that normal gives the traction
+        # the SOLID exerts ON the fluid at that surface -- the force the
+        # FLUID exerts on the cylinder (what Cd/Cl should report) is the
+        # negative of that (Newton's third law). Confirmed empirically: a
+        # von Karman smoke test at Re=100 gave Cd < 0 before this flip,
+        # which is unphysical (a bluff body always has positive mean drag);
+        # Cd > 0 after.
+        drag = -2.0 * fx_out[1] / (u_inf * u_inf * d)
+        lift = -2.0 * fy_out[1] / (u_inf * u_inf * d)
         push!(t_hist, t); push!(cd_hist, drag); push!(cl_hist, lift)
 
         if step % output_every == 0 || step == n_steps
-            compute_vorticity!(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort)
+            compute_vorticity!(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort,
+                               edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
             append_snapshot!(output_file, step, t, ux, uy, p_full, vort)
             if verbose
                 @printf("step %6d  t = %8.4f  Cd = %8.4f  Cl = %8.4f\n", step, t, drag, lift)

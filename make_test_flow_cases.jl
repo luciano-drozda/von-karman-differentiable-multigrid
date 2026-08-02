@@ -269,6 +269,9 @@ function run_poiseuille_test(mesh_file, u_max, nu, dt, n_steps; n_vcycles = 2, v
     hier, interior_list, boundary_list, n_int, n_bnd, a_ptr, a_col, a_val =
         build_pressure_system(xy, ctv, marker, n_pts, n_cells)
 
+    edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges =
+        all_boundary_edge_arrays(cell_to_edge, cvn, edge_to_vertex, edge_marker, ctv, n_cells, n_edges)
+
     ux = zeros(Float64, n_pts); uy = zeros(Float64, n_pts)
     p_full = zeros(Float64, n_pts)
     ux_star = Vector{Float64}(undef, n_pts); uy_star = Vector{Float64}(undef, n_pts)
@@ -295,7 +298,8 @@ function run_poiseuille_test(mesh_file, u_max, nu, dt, n_steps; n_vcycles = 2, v
                   ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc,
                   div_raw, b_full, rhs_int, p_int, gx_raw, gy_raw, gx, gy,
                   hier, interior_list, boundary_list, n_int, n_bnd,
-                  2, 2, 1, n_vcycles, use_fmg)
+                  2, 2, 1, n_vcycles, use_fmg,
+                  edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     end
 
     ux_exact = Vector{Float64}(undef, n_pts)
@@ -389,6 +393,9 @@ function run_taylor_green_test(mesh_file, u0, nu, dt, n_steps; n_vcycles = 2, ve
     hier, interior_list, boundary_list, n_int, n_bnd, a_ptr, a_col, a_val =
         build_pressure_system(xy, ctv, marker, n_pts, n_cells)
 
+    edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges =
+        all_boundary_edge_arrays(cell_to_edge, cvn, edge_to_vertex, edge_marker, ctv, n_cells, n_edges)
+
     ux = Vector{Float64}(undef, n_pts); uy = Vector{Float64}(undef, n_pts)
     for i = 1:n_pts
         uxe, uye = tg_exact_velocity(xy[i, 1], xy[i, 2], 0.0, u0, wavenumber, nu)
@@ -421,7 +428,8 @@ function run_taylor_green_test(mesh_file, u0, nu, dt, n_steps; n_vcycles = 2, ve
                   idx, ux_val, n_bc, idx, uy_val, n_bc,
                   div_raw, b_full, rhs_int, p_int, gx_raw, gy_raw, gx, gy,
                   hier, interior_list, boundary_list, n_int, n_bnd,
-                  2, 2, 1, n_vcycles, use_fmg)
+                  2, 2, 1, n_vcycles, use_fmg,
+                  edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
         t += dt
     end
 
