@@ -208,8 +208,18 @@ function obstacle_traction_arrays(cell_to_edge, cvn, edge_to_vertex, edge_marker
         kk = local_vertex_opposite[e]
         edge_to_vertex_sel[k, 1] = edge_to_vertex[ge, 1]
         edge_to_vertex_sel[k, 2] = edge_to_vertex[ge, 2]
-        edge_normal_sel[k, 1] = cvn[c, kk, 1]
-        edge_normal_sel[k, 2] = cvn[c, kk, 2]
+        # cvn is stored at HALF scale (the median-dual face vector, used
+        # everywhere else in this file for per-vertex flux/gradient
+        # calculations). surface_traction instead needs the true physical
+        # edge-length vector to integrate a genuine force ∮ t ds over the
+        # actual obstacle surface -- using the halved value here silently
+        # undercounts every edge's contribution by 2x. Caught via a von
+        # Karman smoke test at Re=100: Cd_mean came out ~0.76 (expected
+        # ~1.2-1.5) and Cl_amplitude sat at the low edge of its expected
+        # range, both consistent with a uniform ~2x undercount; doubling
+        # cvn back to full edge scale here is the fix.
+        edge_normal_sel[k, 1] = 2.0 * cvn[c, kk, 1]
+        edge_normal_sel[k, 2] = 2.0 * cvn[c, kk, 2]
     end
 
     # This normal is outward from the fluid domain, i.e. it points into
