@@ -1,24 +1,10 @@
-# run_von_karman.jl
-#
-# Top-level entry point: reads run_von_karman.yaml (the FLOW run config —
-# separate from von_karman.yaml, which only configures MESH generation via
-# writer.py), runs the solve via ns_driver.jl's run_von_karman, then hands
-# the result to ns_postprocess.jl's run_postprocessing (Strouhal estimate,
-# literature validation, plots). Ordinary Julia orchestration, exempt from
-# skill-jade like every file in this project except ns_kernels.jl.
-#
-# Usage: julia run_von_karman.jl [config.yaml]
-#   (defaults to run_von_karman.yaml in the current directory)
 
 using YAML
 using Printf
 
-include("ns_driver.jl")        # pulls in mg_driver.jl, mg_kernels.jl, ns_kernels.jl
+include("ns_driver.jl")
 include("ns_postprocess.jl")
 
-# cfg[key] if present, else default. YAML.jl parses this file's keys as
-# strings; YAML's `null` (used for snapshot_step's default) comes through
-# as Julia's `nothing`.
 function cfg_get(cfg, key, default)
     return haskey(cfg, key) ? cfg[key] : default
 end
