@@ -1,3 +1,10 @@
+# HDF5, XDMF
+*.h5
+*.xdmf
+
+# Images
+*.png
+
 # .DS_Store
 .DS_Store
 
