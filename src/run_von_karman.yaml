@@ -31,9 +31,9 @@ obstacle_marker: 10               # OPTIONAL — default 10; boundary marker of
 # dt = 0.01 gives a CFL number around 0.2, leaving headroom for the
 # central convective scheme's lack of numerical damping.
 dt:            0.01
-n_steps:       10000             # 20000 * dt = 200 time units ~ 40 shedding
+n_steps:       200             # 20000 * dt = 200 time units ~ 40 shedding
                                   # cycles at the expected St ~ 0.2, D=U_inf=1
-output_every:  200                # OPTIONAL — default 200; steps between
+output_every:  100                # OPTIONAL — default 200; steps between
                                    # full-field HDF5 snapshots (force/lift
                                    # history is still recorded every step
                                    # regardless of this value)
