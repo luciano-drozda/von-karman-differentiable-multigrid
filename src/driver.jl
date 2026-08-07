@@ -915,7 +915,7 @@ function run_von_karman(mesh_file, re, u_inf, d, dt, n_steps, output_every;
     init_output_file(output_file, xy, ctv, n_pts, n_cells)
 
     t = 0.0
-    t_hist = Float64[]; cd_hist = Float64[]; cl_hist = Float64[]
+    t_hist = Vector{Float64}(undef, n_steps); cd_hist = Vector{Float64}(undef, n_steps); cl_hist = Vector{Float64}(undef, n_steps)
 
     for step = 1:n_steps
         use_fmg = step == 1
@@ -939,7 +939,7 @@ function run_von_karman(mesh_file, re, u_inf, d, dt, n_steps, output_every;
                          fx_out, fy_out, n_sel)
         drag = -2.0 * fx_out[1] / (u_inf * u_inf * d)
         lift = -2.0 * fy_out[1] / (u_inf * u_inf * d)
-        push!(t_hist, t); push!(cd_hist, drag); push!(cl_hist, lift)
+        t_hist[step] = t; cd_hist[step] = drag; cl_hist[step] = lift
 
         if step % output_every == 0 || step == n_steps
             compute_vorticity(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort,
