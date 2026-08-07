@@ -326,7 +326,7 @@ function build_hierarchy(a_ii::SparseMatrixCSC, min_coarse_size::Int64,
 end
 
 
-function v_cycle!(n_levels, n_arr,
+function v_cycle(n_levels, n_arr,
                    a_ptr_arr, a_col_arr, a_val_arr, diag_val_arr,
                    p_ptr_arr, p_col_arr, p_val_arr,
                    r_ptr_arr, r_col_arr, r_val_arr,
@@ -363,7 +363,7 @@ function v_cycle!(n_levels, n_arr,
     end
 
     for g = 1:gamma
-        v_cycle!(n_levels, n_arr,
+        v_cycle(n_levels, n_arr,
                  a_ptr_arr, a_col_arr, a_val_arr, diag_val_arr,
                  p_ptr_arr, p_col_arr, p_val_arr,
                  r_ptr_arr, r_col_arr, r_val_arr,
@@ -381,7 +381,7 @@ function v_cycle!(n_levels, n_arr,
     return nothing
 end
 
-function full_multigrid!(n_levels, n_arr,
+function full_multigrid(n_levels, n_arr,
                           a_ptr_arr, a_col_arr, a_val_arr, diag_val_arr,
                           p_ptr_arr, p_col_arr, p_val_arr,
                           r_ptr_arr, r_col_arr, r_val_arr,
@@ -398,7 +398,7 @@ function full_multigrid!(n_levels, n_arr,
     for l = n_levels - 1:-1:1
         csr_matvec(p_ptr_arr[l], p_col_arr[l], p_val_arr[l], ec_arr[l + 1], ec_arr[l], n_arr[l])
         for c = 1:n_vcycles_per_level
-            v_cycle!(n_levels, n_arr,
+            v_cycle(n_levels, n_arr,
                      a_ptr_arr, a_col_arr, a_val_arr, diag_val_arr,
                      p_ptr_arr, p_col_arr, p_val_arr,
                      r_ptr_arr, r_col_arr, r_val_arr,
@@ -459,7 +459,7 @@ function solve_poisson(mesh_file;
     vec_norm2(rhs_int, n_int, b0)
 
     if use_fmg
-        full_multigrid!(hier..., x_int, rhs_int, nu1, nu2, gamma, 2)
+        full_multigrid(hier..., x_int, rhs_int, nu1, nu2, gamma, 2)
     end
 
     ax = Vector{Float64}(undef, n_int)
@@ -467,7 +467,7 @@ function solve_poisson(mesh_file;
     rn = Vector{Float64}(undef, 1)
     res_hist = Float64[]
     for it = 1:maxit
-        v_cycle!(hier..., 1, x_int, rhs_int, nu1, nu2, gamma)
+        v_cycle(hier..., 1, x_int, rhs_int, nu1, nu2, gamma)
         csr_matvec(a_ptr_arr[1], a_col_arr[1], a_val_arr[1], x_int, ax, n_int)
         vec_sub(rhs_int, ax, r, n_int)
         vec_norm2(r, n_int, rn)
@@ -658,7 +658,7 @@ function build_velocity_bc(xy, marker, u_inf, wall_mode)
     return ux_idx, ux_val, uy_idx, uy_val, length(ux_idx), length(uy_idx)
 end
 
-function apply_velocity_bc!(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+function apply_velocity_bc(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
     scatter_values(ux_val, ux_idx, ux, n_ux_bc)
     scatter_values(uy_val, uy_idx, uy, n_uy_bc)
     return nothing
@@ -692,7 +692,7 @@ function suggest_time_step(ux, uy, n_pts, vol, cfl_target)
 end
 
 
-function momentum_rhs!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
+function momentum_rhs(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
                         ux, uy, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
                         edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     for i = 1:n_pts
@@ -713,31 +713,31 @@ function momentum_rhs!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
     return nothing
 end
 
-function predictor_step!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu, dt,
+function predictor_step(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu, dt,
                           ux, uy, ux_star, uy_star, ux_stage, uy_stage,
                           rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
                           tmp_ux, tmp_uy,
                           ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc,
                           edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
-    momentum_rhs!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
+    momentum_rhs(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
                   ux, uy, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
                   edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     vec_axpy(dt, rhs_ux, ux, ux_stage, n_pts)
     vec_axpy(dt, rhs_uy, uy, uy_stage, n_pts)
-    apply_velocity_bc!(ux_stage, uy_stage, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+    apply_velocity_bc(ux_stage, uy_stage, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
 
-    momentum_rhs!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
+    momentum_rhs(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu,
                   ux_stage, uy_stage, rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
                   edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     vec_axpy(dt, rhs_ux, ux, tmp_ux, n_pts)
     vec_axpy(dt, rhs_uy, uy, tmp_uy, n_pts)
     rk_combine(0.5, ux_stage, 0.5, tmp_ux, ux_star, n_pts)
     rk_combine(0.5, uy_stage, 0.5, tmp_uy, uy_star, n_pts)
-    apply_velocity_bc!(ux_star, uy_star, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+    apply_velocity_bc(ux_star, uy_star, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
     return nothing
 end
 
-function pressure_correction!(ctv, cvn, vol, n_cells, n_pts, dt,
+function pressure_correction(ctv, cvn, vol, n_cells, n_pts, dt,
                                ux_star, uy_star, ux_new, uy_new, p_full,
                                div_raw, b_full, rhs_int, p_int,
                                gx_raw, gy_raw, gx, gy,
@@ -752,10 +752,10 @@ function pressure_correction!(ctv, cvn, vol, n_cells, n_pts, dt,
     gather_values(b_full, interior_list, rhs_int, n_int)
 
     if use_fmg
-        full_multigrid!(hier..., p_int, rhs_int, nu1, nu2, gamma, 2)
+        full_multigrid(hier..., p_int, rhs_int, nu1, nu2, gamma, 2)
     else
         for c = 1:n_vcycles
-            v_cycle!(hier..., 1, p_int, rhs_int, nu1, nu2, gamma)
+            v_cycle(hier..., 1, p_int, rhs_int, nu1, nu2, gamma)
         end
     end
 
@@ -777,7 +777,7 @@ function pressure_correction!(ctv, cvn, vol, n_cells, n_pts, dt,
     return nothing
 end
 
-function time_step!(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
+function time_step(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
                      ux, uy, p_full,
                      ux_star, uy_star, ux_stage, uy_stage,
                      rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
@@ -787,25 +787,25 @@ function time_step!(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
                      hier, interior_list, boundary_list, n_int, n_bnd,
                      nu1, nu2, gamma, n_vcycles, use_fmg,
                      edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
-    predictor_step!(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu, dt,
+    predictor_step(ctv, cvn, vol, n_cells, a_ptr, a_col, a_val, n_pts, nu, dt,
                     ux, uy, ux_star, uy_star, ux_stage, uy_stage,
                     rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
                     tmp_ux, tmp_uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc,
                     edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
 
-    pressure_correction!(ctv, cvn, vol, n_cells, n_pts, dt,
+    pressure_correction(ctv, cvn, vol, n_cells, n_pts, dt,
                          ux_star, uy_star, ux, uy, p_full,
                          div_raw, b_full, rhs_int, p_int, gx_raw, gy_raw, gx, gy,
                          hier, interior_list, boundary_list, n_int, n_bnd,
                          nu1, nu2, gamma, use_fmg, n_vcycles,
                          edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
 
-    apply_velocity_bc!(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+    apply_velocity_bc(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
     return nothing
 end
 
 
-function compute_vorticity!(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort,
+function compute_vorticity(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort,
                              edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     for i = 1:n_pts
         vort_raw[i] = 0.0
@@ -815,7 +815,7 @@ function compute_vorticity!(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vor
     return nothing
 end
 
-function compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, field, gx_raw, gy_raw, gx, gy,
+function compute_scalar_gradient(ctv, cvn, vol, n_cells, n_pts, field, gx_raw, gy_raw, gx, gy,
                                    edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
     for i = 1:n_pts
         gx_raw[i] = 0.0
@@ -828,7 +828,7 @@ function compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, field, gx_raw, 
 end
 
 
-function init_output_file!(output_file, xy, ctv, n_pts, n_cells)
+function init_output_file(output_file, xy, ctv, n_pts, n_cells)
     isfile(output_file) && rm(output_file)
     h5open(output_file, "w") do fid
         h5write_c(fid, "points", xy)
@@ -838,7 +838,7 @@ function init_output_file!(output_file, xy, ctv, n_pts, n_cells)
     return nothing
 end
 
-function append_snapshot!(output_file, step, t, ux, uy, p, vort)
+function append_snapshot(output_file, step, t, ux, uy, p, vort)
     h5open(output_file, "r+") do fid
         g = create_group(fid["steps"], "step_$step")
         write(g, "ux", ux)
@@ -898,28 +898,28 @@ function run_von_karman(mesh_file, re, u_inf, d, dt, n_steps, output_every;
     dvdx = Vector{Float64}(undef, n_pts); dvdy = Vector{Float64}(undef, n_pts)
     fx_out = Vector{Float64}(undef, 1); fy_out = Vector{Float64}(undef, 1)
 
-    apply_velocity_bc!(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+    apply_velocity_bc(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
 
     box = read_box_length(mesh_file)
     ly = box[2]
     for i = 1:n_pts
         uy[i] = uy[i] + perturb_amplitude * u_inf * sin(pi * xy[i, 2] / ly)
     end
-    apply_velocity_bc!(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+    apply_velocity_bc(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
 
     if verbose
         dt_suggest = suggest_time_step(ux, uy, n_pts, vol, 0.5)
         @printf("suggested explicit dt (CFL=0.5) ~ %.3e ; using dt = %.3e\n", dt_suggest, dt)
     end
 
-    init_output_file!(output_file, xy, ctv, n_pts, n_cells)
+    init_output_file(output_file, xy, ctv, n_pts, n_cells)
 
     t = 0.0
     t_hist = Float64[]; cd_hist = Float64[]; cl_hist = Float64[]
 
     for step = 1:n_steps
         use_fmg = step == 1
-        time_step!(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
+        time_step(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
                   ux, uy, p_full,
                   ux_star, uy_star, ux_stage, uy_stage,
                   rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
@@ -931,9 +931,9 @@ function run_von_karman(mesh_file, re, u_inf, d, dt, n_steps, output_every;
                   edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
         t += dt
 
-        compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, ux, gx_raw, gy_raw, dudx, dudy,
+        compute_scalar_gradient(ctv, cvn, vol, n_cells, n_pts, ux, gx_raw, gy_raw, dudx, dudy,
                                  edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
-        compute_scalar_gradient!(ctv, cvn, vol, n_cells, n_pts, uy, gx_raw, gy_raw, dvdx, dvdy,
+        compute_scalar_gradient(ctv, cvn, vol, n_cells, n_pts, uy, gx_raw, gy_raw, dvdx, dvdy,
                                  edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
         surface_traction(edge_to_vertex_sel, edge_normal_sel, p_full, dudx, dudy, dvdx, dvdy, nu,
                          fx_out, fy_out, n_sel)
@@ -942,9 +942,9 @@ function run_von_karman(mesh_file, re, u_inf, d, dt, n_steps, output_every;
         push!(t_hist, t); push!(cd_hist, drag); push!(cl_hist, lift)
 
         if step % output_every == 0 || step == n_steps
-            compute_vorticity!(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort,
+            compute_vorticity(ctv, cvn, vol, n_cells, n_pts, ux, uy, vort_raw, vort,
                                edge_to_vertex_bnd, edge_normal_bnd, n_bnd_edges)
-            append_snapshot!(output_file, step, t, ux, uy, p_full, vort)
+            append_snapshot(output_file, step, t, ux, uy, p_full, vort)
             if verbose
                 @printf("step %6d  t = %8.4f  Cd = %8.4f  Cl = %8.4f\n", step, t, drag, lift)
             end

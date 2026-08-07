@@ -177,11 +177,11 @@ function run_poiseuille_test(mesh_file, u_max, nu, dt, n_steps; n_vcycles = 2, v
     gx_raw = Vector{Float64}(undef, n_pts); gy_raw = Vector{Float64}(undef, n_pts)
     gx = Vector{Float64}(undef, n_pts); gy = Vector{Float64}(undef, n_pts)
 
-    apply_velocity_bc!(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
+    apply_velocity_bc(ux, uy, ux_idx, ux_val, n_ux_bc, uy_idx, uy_val, n_uy_bc)
 
     for step = 1:n_steps
         use_fmg = step == 1
-        time_step!(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
+        time_step(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
                   ux, uy, p_full,
                   ux_star, uy_star, ux_stage, uy_stage,
                   rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
@@ -229,7 +229,7 @@ function build_tg_bc_indices(marker, n_pts)
     return idx, length(idx)
 end
 
-function update_tg_bc_values!(xy, idx, n_bc, t, u0, k, nu, ux_val, uy_val)
+function update_tg_bc_values(xy, idx, n_bc, t, u0, k, nu, ux_val, uy_val)
     for local_k = 1:n_bc
         i = idx[local_k]
         uxe, uye = tg_exact_velocity(xy[i, 1], xy[i, 2], t, u0, k, nu)
@@ -281,9 +281,9 @@ function run_taylor_green_test(mesh_file, u0, nu, dt, n_steps; n_vcycles = 2, ve
 
     t = 0.0
     for step = 1:n_steps
-        update_tg_bc_values!(xy, idx, n_bc, t + dt, u0, wavenumber, nu, ux_val, uy_val)
+        update_tg_bc_values(xy, idx, n_bc, t + dt, u0, wavenumber, nu, ux_val, uy_val)
         use_fmg = step == 1
-        time_step!(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
+        time_step(ctv, cvn, vol, n_cells, n_pts, a_ptr, a_col, a_val, nu, dt,
                   ux, uy, p_full,
                   ux_star, uy_star, ux_stage, uy_stage,
                   rhs_ux, rhs_uy, res_ux, res_uy, diff_ux, diff_uy, comb_ux, comb_uy,
