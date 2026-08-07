@@ -1,4 +1,3 @@
-
 using HDF5
 using Printf
 using FFTW
