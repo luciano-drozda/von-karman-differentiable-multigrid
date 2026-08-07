@@ -2,8 +2,8 @@
 using YAML
 using Printf
 
-include("ns_driver.jl")
-include("ns_postprocess.jl")
+include("driver.jl")
+include("postprocess.jl")
 
 function cfg_get(cfg, key, default)
     return haskey(cfg, key) ? cfg[key] : default
