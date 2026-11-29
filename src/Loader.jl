@@ -75,7 +75,7 @@ function setup_case(yaml::AbstractString; nlev::Int = 0, vel_markers = (1, 3, 4,
     for s in ("ux", "uy", "p", "uxo", "uyo", "unx", "uny", "pn", "wx", "wy", "cvx", "cvy", "gpx", "gpy", "fx", "fy", "sx", "sy", "dv", "phi", "fp", "qx", "qy")
         D[s] = zeros(n)
     end
-    D["rnv"] = zeros(1); D["niter"] = zeros(2)
+    D["rnv"] = zeros(1); D["nitx"] = zeros(1); D["nity"] = zeros(1); D["nitp"] = zeros(1)
     # unit-amplitude Dirichlet values of the velocity on the finest list
     vbx = zeros(length(lv[L])); vby = zeros(length(lv[L]))
     for (j, v) in enumerate(lv[L])
@@ -87,6 +87,7 @@ function setup_case(yaml::AbstractString; nlev::Int = 0, vel_markers = (1, 3, 4,
     cyl = marker_list(h, L, (cyl_marker,))
     c = Case(h, mod, texts, D, lv, lp, cyl)
     geometry!(c)
+    estimate_lmax!(c)
     return c
 end
 
@@ -98,7 +99,7 @@ function geometry!(c::Case)
 end
 
 # One time step. The arrays ux, uy, p, uxo, uyo are the state. The result goes to unx, uny, pn.
-# s holds the solver controls: omega, nu1, nu2, ncs, rtol, maxit.
+# s holds the solver controls (see default_controls).
 function step_call!(c::Case, prm::Vector{Float64}, s)
     D = c.D
     args = c.texts.steparg
@@ -106,7 +107,7 @@ function step_call!(c::Case, prm::Vector{Float64}, s)
     for a in args
         if a == "prm"
             push!(vals, prm)
-        elseif a in ("omega", "nu1", "nu2", "ncs", "rtol", "maxit")
+        elseif a in ("cdeg", "cratio", "cdeg0", "cratio0", "nu1", "nu2", "ncs", "rtol", "atol", "maxit")
             push!(vals, s[Symbol(a)])
         else
             push!(vals, D[a])
@@ -116,16 +117,18 @@ function step_call!(c::Case, prm::Vector{Float64}, s)
     return nothing
 end
 
-# Solver controls. omega: Jacobi weight. nu1, nu2: sweeps before and after the coarse correction.
-# ncs: sweeps on the coarsest level. rtol: relative residual tolerance. maxit: cap on the cycles.
-default_controls() = (omega = 0.7, nu1 = 2, nu2 = 2, ncs = 60, rtol = 1.0e-10, maxit = 200)
+# Solver controls. cdeg, cratio: degree and interval ratio of the Chebyshev smoother. nu1, nu2: smoother applications
+# before and after the coarse correction. cdeg0, cratio0: degree and ratio of the Chebyshev solve on the coarsest level.
+# ncs: its applications. rtol, atol: relative and absolute tolerance on the residual 2-norm.
+# maxit: cap on the cycles.
+default_controls() = (cdeg = 3, cratio = 8.0, cdeg0 = 60, cratio0 = 800.0, nu1 = 1, nu2 = 1, ncs = 1, rtol = 1.0e-10, atol = 1.0e-13, maxit = 200)
 
 # Solve (a M + b K) u = f at the finest level with the velocity lists (which = :v) or the pressure lists (:p).
 # u holds the first guess, with the Dirichlet values already set. Returns the number of cycles.
 function solve!(c::Case, which::Symbol, a, b, u, f, s = default_controls())
     F = c.h.L - 1
     D = c.D
-    args = Any[Float64(a), Float64(b), s.omega, s.nu1, s.nu2, s.ncs, s.rtol, s.maxit]
+    args = Any[Float64(a), Float64(b), s.cdeg, s.cratio, s.cdeg0, s.cratio0, s.nu1, s.nu2, s.ncs, s.rtol, s.atol, s.maxit, D["lmax"]]
     for k in 0:F, nm in lvl_arrays(k)
         if nm == "lst$(k)"
             push!(args, which == :v ? D["lv$(k)"] : D["lp$(k)"])
@@ -153,4 +156,36 @@ function residual_norm(c::Case, which::Symbol, a, b, u, f)
     Base.invokelatest(c.mod.residual_set, Float64(a), Float64(b), u, f, D["c2v$(F)"], D["area$(F)"], D["gx$(F)"], D["gy$(F)"],
         D["m$(F)"], lst, length(lst), c.h.nc[end], c.h.nv[end], r)
     return norm(r)
+end
+
+# Upper bound of the eigenvalues of D^-1 K on every level (host code, not differentiated).
+# Two estimates: the Gershgorin bound (always safe) and a power iteration with a safety factor.
+# The smaller one is used. The bound is safe for D^-1 (a M + b K) too, because the mass term has eigenvalue 1.
+function estimate_lmax!(c::Case; iters = 200, safety = 1.25)
+    L = c.h.L
+    lmax = ones(L)
+    D = c.D
+    for k in 0:L-1
+        n = c.h.nv[k+1]
+        # Gershgorin: largest ratio of the absolute row sum to the diagonal
+        rs = zeros(n)
+        c2v = D["c2v$(k)"]; area = D["area$(k)"]; gx = D["gx$(k)"]; gy = D["gy$(k)"]
+        for e in 1:c.h.nc[k+1], i in 1:3, j in 1:3
+            rs[c2v[e, i]] += area[e] * abs(gx[e, i] * gx[e, j] + gy[e, i] * gy[e, j])
+        end
+        gersh = maximum(rs ./ D["kd$(k)"])
+        # power iteration
+        v = [sin(1.7 * i) + 0.3 for i in 1:n]
+        y = zeros(n)
+        lam = 1.0
+        for _ in 1:iters
+            Base.invokelatest(c.mod.helm_apply, 0.0, 1.0, v, c2v, area, gx, gy, D["m$(k)"], c.h.nc[k+1], n, y)
+            y ./= D["kd$(k)"]
+            lam = norm(y) / norm(v)
+            v .= y ./ norm(y)
+        end
+        lmax[k+1] = max(1.0, min(gersh, safety * lam))
+    end
+    D["lmax"] = lmax
+    return lmax
 end

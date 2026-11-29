@@ -85,3 +85,53 @@ function sqnorm_set(r, nv, s)
     end
     return nothing
 end
+
+# cheb_sweep(a, b, lmax, ratio, deg, u, f, r, d, dg, c2v, area, gx, gy, m, lst, nb, nc, nv)
+#
+# Chebyshev smoother of degree deg for (a M + b K) u = f, preconditioned with the inverse diagonal. It damps the
+# eigenvalues of the preconditioned matrix between lmax / ratio and lmax. Each step needs one operator application
+# and independent vertex loops. The scalar recurrence runs over the degree only.
+#
+# a: weight of the mass term
+# b: weight of the stiffness term
+# lmax: upper bound of the eigenvalues of the preconditioned matrix
+# ratio: lmax divided by the lower end of the damped interval
+# deg: degree of the polynomial, 1 or more
+# u: field, changed in place
+# f: right-hand side
+# r: scratch field for the residual
+# d: scratch field for the update
+# dg: diagonal of the matrix
+# c2v: vertices of each cell, shape (nc, 3)
+# area: area of each cell
+# gx: x-derivatives of the basis functions, shape (nc, 3)
+# gy: y-derivatives of the basis functions, shape (nc, 3)
+# m: lumped mass of each vertex
+# lst: Dirichlet vertices
+# nb: number of Dirichlet vertices
+# nc: number of cells
+# nv: number of vertices
+function cheb_sweep(a, b, lmax, ratio, deg, u, f, r, d, dg, c2v, area, gx, gy, m, lst, nb, nc, nv)
+    lmin = lmax / ratio
+    theta = 0.5 * (lmax + lmin)
+    delta = 0.5 * (lmax - lmin)
+    sig = theta / delta
+    rho = 1.0 / sig
+    # first step
+    residual_set(a, b, u, f, c2v, area, gx, gy, m, lst, nb, nc, nv, r)
+    for i = 1:nv
+        d[i] = r[i] / (dg[i] * theta)
+        u[i] = u[i] + d[i]
+    end
+    # three-term recurrence of the Chebyshev polynomial
+    for j = 2:deg
+        rho1 = 1.0 / (2.0 * sig - rho)
+        residual_set(a, b, u, f, c2v, area, gx, gy, m, lst, nb, nc, nv, r)
+        for i2 = 1:nv
+            d[i2] = rho1 * rho * d[i2] + 2.0 * rho1 / delta * r[i2] / dg[i2]
+            u[i2] = u[i2] + d[i2]
+        end
+        rho = rho1
+    end
+    return nothing
+end

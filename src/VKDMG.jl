@@ -4,5 +4,6 @@ using LinearAlgebra
 using Writer
 include("Codegen.jl")
 include("Loader.jl")
-export Hier, Case, load_hier, setup_case, geometry!, step_call!, solve!, residual_norm, default_controls, gen_case_texts, kernel_library
+include("Driver.jl")
+export init_state!, advance!, make_prm, rotate_state!, bdf_weights, Hier, Case, load_hier, setup_case, geometry!, step_call!, solve!, residual_norm, default_controls, estimate_lmax!, gen_case_texts, kernel_library
 end
