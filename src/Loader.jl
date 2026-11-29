@@ -59,6 +59,7 @@ function setup_case(yaml::AbstractString; nlev::Int = 0, vel_markers = (1, 3, 4,
     mod = Module(Symbol("Gen_", name))
     Base.include_string(mod, texts.geometry, "geometry.jl")
     Base.include_string(mod, texts.step, "step.jl")
+    Base.include_string(mod, assemble(texts.lib["force_cyl"], texts.lib), "forces.jl")
     D = Dict{String,Any}()
     for k in 0:L-1
         n = h.nv[k+1]; c = h.nc[k+1]
@@ -75,6 +76,10 @@ function setup_case(yaml::AbstractString; nlev::Int = 0, vel_markers = (1, 3, 4,
     for s in ("ux", "uy", "p", "uxo", "uyo", "unx", "uny", "pn", "wx", "wy", "cvx", "cvy", "gpx", "gpy", "fx", "fy", "sx", "sy", "dv", "phi", "fp", "qx", "qy")
         D[s] = zeros(n)
     end
+    for sname in ("kx", "ky")
+        D[sname] = zeros(n)
+    end
+    D["fout"] = zeros(2)
     D["rnv"] = zeros(1); D["nitx"] = zeros(1); D["nity"] = zeros(1); D["nitp"] = zeros(1)
     # unit-amplitude Dirichlet values of the velocity on the finest list
     vbx = zeros(length(lv[L])); vby = zeros(length(lv[L]))
@@ -121,7 +126,7 @@ end
 # before and after the coarse correction. cdeg0, cratio0: degree and ratio of the Chebyshev solve on the coarsest level.
 # ncs: its applications. rtol, atol: relative and absolute tolerance on the residual 2-norm.
 # maxit: cap on the cycles.
-default_controls() = (cdeg = 3, cratio = 8.0, cdeg0 = 60, cratio0 = 800.0, nu1 = 1, nu2 = 1, ncs = 1, rtol = 1.0e-10, atol = 1.0e-13, maxit = 200)
+default_controls() = (cdeg = 3, cratio = 8.0, cdeg0 = 120, cratio0 = 4000.0, nu1 = 1, nu2 = 1, ncs = 1, rtol = 1.0e-10, atol = 1.0e-13, maxit = 200)
 
 # Solve (a M + b K) u = f at the finest level with the velocity lists (which = :v) or the pressure lists (:p).
 # u holds the first guess, with the Dirichlet values already set. Returns the number of cycles.
@@ -189,3 +194,30 @@ function estimate_lmax!(c::Case; iters = 200, safety = 1.25)
     D["lmax"] = lmax
     return lmax
 end
+
+# Force of the fluid on the cylinder (marker cyl_marker) for the current state, per unit density.
+function cyl_force(c::Case, nu)
+    D = c.D
+    F = c.h.L - 1
+    Base.invokelatest(c.mod.force_cyl, D["ux"], D["uy"], D["p"], Float64(nu), D["c2v$(F)"], D["area$(F)"], D["gx$(F)"], D["gy$(F)"],
+        D["m$(F)"], c.cyl, length(c.cyl), c.h.nc[end], c.h.nv[end], D["kx"], D["ky"], D["gpx"], D["gpy"], D["cvx"], D["cvy"], D["fout"])
+    return (D["fout"][1], D["fout"][2])
+end
+
+# P1 interpolation weights at a point: the containing cell of the finest level (host search) and the barycentric weights.
+function locate(c::Case, px, py)
+    F = c.h.L
+    x, y, c2v = c.h.x[F], c.h.y[F], c.h.c2v[F]
+    for e in 1:size(c2v, 1)
+        a, b, d = c2v[e, 1], c2v[e, 2], c2v[e, 3]
+        det = (x[b] - x[a]) * (y[d] - y[a]) - (x[d] - x[a]) * (y[b] - y[a])
+        l2 = ((px - x[a]) * (y[d] - y[a]) - (x[d] - x[a]) * (py - y[a])) / det
+        l3 = ((x[b] - x[a]) * (py - y[a]) - (px - x[a]) * (y[b] - y[a])) / det
+        l1 = 1 - l2 - l3
+        if l1 >= -1e-12 && l2 >= -1e-12 && l3 >= -1e-12
+            return (cell = e, verts = (a, b, d), w = (l1, l2, l3))
+        end
+    end
+    error("point not in the mesh")
+end
+interp(loc, f) = loc.w[1] * f[loc.verts[1]] + loc.w[2] * f[loc.verts[2]] + loc.w[3] * f[loc.verts[3]]

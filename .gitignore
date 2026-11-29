@@ -38,3 +38,6 @@ JuliaLocalPreferences.toml
 
 # Writer output
 *-writer-gen/
+
+# restart states of long runs
+runs/*.state

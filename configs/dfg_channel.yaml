@@ -1,16 +1,18 @@
 # Case A: DFG benchmark 2D-2 channel (Re = 100). Level 0 is the coarsest mesh.
+# The background mesh is coarse (about 270 vertices on level 0) so that the coarsest solve stays cheap.
+# The hierarchy is frozen: the cylinder keeps the polygon of level 0 (44 vertices) on all levels.
 mesh_type: triangle
 box_length: [2.2, 0.41]
 periodic: [false, false]
 mesh_options:
-  mesh_size: 0.04
+  mesh_size: 0.20
   mesh_size_obstacle: 0.008
-  grading: 0.3
+  grading: 0.6
   min_angle: 20.0
 obstacles:
   - shape: circle
     center: [0.2, 0.2]
     radius: 0.05
 hierarchy:
-  levels: 4
+  levels: 5
   boundary: frozen
