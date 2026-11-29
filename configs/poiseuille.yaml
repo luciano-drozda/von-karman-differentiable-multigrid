@@ -1,0 +1,8 @@
+# Channel for the Poiseuille start-up test and the Poisson tests (structured triangles).
+mesh_type: gridsplit
+box_length: [2.0, 0.5]
+n_divisions: [16, 4]
+periodic: [false, false]
+hierarchy:
+  levels: 4
+  boundary: frozen

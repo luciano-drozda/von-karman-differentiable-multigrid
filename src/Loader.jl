@@ -1,0 +1,156 @@
+# Loader.jl: read a Writer hierarchy into plain arrays, one set for each level.
+
+struct Hier
+    L::Int                          # number of levels
+    nv::Vector{Int}                 # vertices of each level (index 1 is level 0, the coarsest)
+    nc::Vector{Int}                 # cells of each level
+    x::Vector{Vector{Float64}}
+    y::Vector{Vector{Float64}}
+    c2v::Vector{Matrix{Int64}}      # cell vertices, 1-based, positive orientation
+    par::Vector{Matrix{Int64}}      # parents of each vertex (level 0: the vertex itself, twice)
+    mk::Vector{Vector{Int64}}       # vertex markers
+    box::Vector{Float64}
+end
+
+# Read the levels of a hierarchy. nlev > 0 keeps the first nlev levels only (the coarsest ones).
+function load_hier(yaml::AbstractString; nlev::Int = 0)
+    lv = Writer.load_hierarchy(yaml)
+    L = nlev > 0 ? min(nlev, length(lv)) : length(lv)
+    nv = Int[]; nc = Int[]
+    x = Vector{Float64}[]; y = Vector{Float64}[]
+    c2v = Matrix{Int64}[]; par = Matrix{Int64}[]; mk = Vector{Int64}[]
+    for k in 1:L
+        m = lv[k]
+        push!(nv, size(m.pts, 1)); push!(nc, size(m.cells, 1))
+        push!(x, Vector{Float64}(m.pts[:, 1])); push!(y, Vector{Float64}(m.pts[:, 2]))
+        push!(c2v, Matrix{Int64}(m.cells))
+        push!(mk, Vector{Int64}(m.ptMk))
+        if k == 1
+            push!(par, repeat(collect(1:size(m.pts, 1)), 1, 2))
+        else
+            push!(par, Matrix{Int64}(m.hierarchy.vertexParents))
+        end
+    end
+    return Hier(L, nv, nc, x, y, c2v, par, mk, Vector{Float64}(lv[1].boxLength[1:2]))
+end
+
+# Vertices of level index k (1 = coarsest) whose marker is in a set.
+marker_list(h::Hier, k::Int, markers) = Vector{Int64}(findall(m -> m in markers, h.mk[k]))
+
+# Case: the hierarchy, the Dirichlet lists, the generated code and every array that the kernels need.
+mutable struct Case
+    h::Hier
+    mod::Module
+    texts::Any
+    D::Dict{String,Any}             # arrays by argument name
+    lv::Vector{Vector{Int64}}       # velocity Dirichlet vertices of each level
+    lp::Vector{Vector{Int64}}       # pressure-correction Dirichlet vertices of each level
+    cyl::Vector{Int64}              # cylinder vertices of the finest level (empty if none)
+end
+
+# Build the case: generate the code, evaluate it in a new module and allocate the arrays.
+function setup_case(yaml::AbstractString; nlev::Int = 0, vel_markers = (1, 3, 4, 10), p_markers = (2,),
+                    inflow_markers = (4,), inflow = (x, y) -> 0.0, cyl_marker = 10, name = "case")
+    h = load_hier(yaml; nlev = nlev)
+    L = h.L
+    lv = [marker_list(h, k, vel_markers) for k in 1:L]
+    lp = [marker_list(h, k, p_markers) for k in 1:L]
+    texts = gen_case_texts(h.nv, h.nc, length.(lv), length.(lp))
+    mod = Module(Symbol("Gen_", name))
+    Base.include_string(mod, texts.geometry, "geometry.jl")
+    Base.include_string(mod, texts.step, "step.jl")
+    D = Dict{String,Any}()
+    for k in 0:L-1
+        n = h.nv[k+1]; c = h.nc[k+1]
+        D["x$(k)"] = copy(h.x[k+1]); D["y$(k)"] = copy(h.y[k+1])
+        D["c2v$(k)"] = h.c2v[k+1]; D["par$(k)"] = h.par[k+1]
+        D["area$(k)"] = zeros(c); D["gx$(k)"] = zeros(c, 3); D["gy$(k)"] = zeros(c, 3)
+        for s in ("m", "kd", "dg", "r", "e", "u", "f")
+            D["$(s)$(k)"] = zeros(n)
+        end
+        D["lv$(k)"] = lv[k+1]; D["lp$(k)"] = lp[k+1]
+    end
+    F = L - 1
+    n = h.nv[L]
+    for s in ("ux", "uy", "p", "uxo", "uyo", "unx", "uny", "pn", "wx", "wy", "cvx", "cvy", "gpx", "gpy", "fx", "fy", "sx", "sy", "dv", "phi", "fp", "qx", "qy")
+        D[s] = zeros(n)
+    end
+    D["rnv"] = zeros(1); D["niter"] = zeros(2)
+    # unit-amplitude Dirichlet values of the velocity on the finest list
+    vbx = zeros(length(lv[L])); vby = zeros(length(lv[L]))
+    for (j, v) in enumerate(lv[L])
+        if h.mk[L][v] in inflow_markers
+            vbx[j] = inflow(h.x[L][v], h.y[L][v])
+        end
+    end
+    D["vbx"] = vbx; D["vby"] = vby
+    cyl = marker_list(h, L, (cyl_marker,))
+    c = Case(h, mod, texts, D, lv, lp, cyl)
+    geometry!(c)
+    return c
+end
+
+# Compute the geometry of all levels from the level 0 coordinates in c.D["x0"], c.D["y0"].
+function geometry!(c::Case)
+    args = geo_argnames(c.h.L)
+    Base.invokelatest(c.mod.root_geometry, (c.D[a] for a in args)...)
+    return nothing
+end
+
+# One time step. The arrays ux, uy, p, uxo, uyo are the state. The result goes to unx, uny, pn.
+# s holds the solver controls: omega, nu1, nu2, ncs, rtol, maxit.
+function step_call!(c::Case, prm::Vector{Float64}, s)
+    D = c.D
+    args = c.texts.steparg
+    vals = Any[]
+    for a in args
+        if a == "prm"
+            push!(vals, prm)
+        elseif a in ("omega", "nu1", "nu2", "ncs", "rtol", "maxit")
+            push!(vals, s[Symbol(a)])
+        else
+            push!(vals, D[a])
+        end
+    end
+    Base.invokelatest(c.mod.root_step, vals...)
+    return nothing
+end
+
+# Solver controls. omega: Jacobi weight. nu1, nu2: sweeps before and after the coarse correction.
+# ncs: sweeps on the coarsest level. rtol: relative residual tolerance. maxit: cap on the cycles.
+default_controls() = (omega = 0.7, nu1 = 2, nu2 = 2, ncs = 60, rtol = 1.0e-10, maxit = 200)
+
+# Solve (a M + b K) u = f at the finest level with the velocity lists (which = :v) or the pressure lists (:p).
+# u holds the first guess, with the Dirichlet values already set. Returns the number of cycles.
+function solve!(c::Case, which::Symbol, a, b, u, f, s = default_controls())
+    F = c.h.L - 1
+    D = c.D
+    args = Any[Float64(a), Float64(b), s.omega, s.nu1, s.nu2, s.ncs, s.rtol, s.maxit]
+    for k in 0:F, nm in lvl_arrays(k)
+        if nm == "lst$(k)"
+            push!(args, which == :v ? D["lv$(k)"] : D["lp$(k)"])
+        elseif k == F && nm == "u$(k)"
+            push!(args, u)
+        elseif k == F && nm == "f$(k)"
+            push!(args, f)
+        else
+            push!(args, D[nm])
+        end
+    end
+    nit = zeros(1)
+    push!(args, D["rnv"], nit)
+    fn = which == :v ? c.mod.mg_vel : c.mod.mg_prs
+    Base.invokelatest(fn, args...)
+    return Int(nit[1])
+end
+
+# 2-norm of the residual f - (a M + b K) u at the free vertices of the finest level.
+function residual_norm(c::Case, which::Symbol, a, b, u, f)
+    F = c.h.L - 1
+    D = c.D
+    r = zeros(c.h.nv[end])
+    lst = which == :v ? D["lv$(F)"] : D["lp$(F)"]
+    Base.invokelatest(c.mod.residual_set, Float64(a), Float64(b), u, f, D["c2v$(F)"], D["area$(F)"], D["gx$(F)"], D["gy$(F)"],
+        D["m$(F)"], lst, length(lst), c.h.nc[end], c.h.nv[end], r)
+    return norm(r)
+end

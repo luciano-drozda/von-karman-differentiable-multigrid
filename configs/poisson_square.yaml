@@ -1,0 +1,15 @@
+# Unit square with a circular hole, for the multigrid factor test on an unstructured mesh.
+mesh_type: triangle
+box_length: [1.0, 1.0]
+periodic: [false, false]
+mesh_options:
+  mesh_size: 0.2
+  mesh_size_obstacle: 0.05
+  min_angle: 20.0
+obstacles:
+  - shape: circle
+    center: [0.5, 0.5]
+    radius: 0.15
+hierarchy:
+  levels: 4
+  boundary: frozen
