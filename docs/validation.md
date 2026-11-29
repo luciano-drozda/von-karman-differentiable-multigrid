@@ -46,3 +46,29 @@ Findings:
 - Halving dt on level 3 changed max Cl by less than 0.2 percent. The splitting error in time is not the cause of the lift error.
 - Level 2 is unstable at dt = 1e-3 and stable at dt = 5e-4.
 - Delta p is the pressure difference between (0.15, 0.2) and (0.25, 0.2). The FEATFLOW page gives only a plot for it, so no reference number is stated here.
+
+## Adjoint with STADE (phase 6)
+
+STADE v0.6.0 generated the adjoint of `root_geometry` (651 lines) and of `root_step` (8309 lines for a 2-level case) from the kernel files that `src/Codegen.jl` writes. The step has three solve loops (two velocity solves and one pressure solve) with a counted-guard form.
+
+Findings on the STADE side:
+- With the default `keep_push_pop = true` STADE accepts the step and uses the unrolled reverse. The adjoint is then the derivative of the iterations that ran, not of the converged limit. With rtol 1e-10 the two agree to about the solver tolerance.
+- The fixed-point reverse is refused for the whole step. STADE gives two reasons: the loops nest deeper than 2, and the states `phi`, `r1`, `sx`, `sy` are read before a solve loop overwrites them. `keep_push_pop = false` also fails, because STADE cannot size the stacks from `lmax[...]`, `prm[...]` and `rnv[1]`. To use the fixed-point reverse, the solves must be separate root kernels with the linear-solve adjoint composed on the host. This is not done.
+- `checkpoint = true` was not tried.
+- The memory of the unrolled reverse grows with the number of cycles of the solves. The host driver (`unsteady_adjoint!`) stores the state before every step and recomputes each step in the reverse sweep. It does not store the stacks of all steps.
+
+Finite-difference checks (`test/test_phase6.jl`, 2-level Poiseuille channel, rtol 1e-14, central differences):
+
+| Derivative | Relative difference |
+|---|---|
+| one step, nu | 1.3e-10 |
+| one step, dt | 6.9e-11 |
+| one step, inflow amplitude | 7.5e-12 |
+| one step, stabilisation `cstab` | 2.9e-7 |
+| one step, directions in ux, uy, p, uxo | 1e-9 to 2.4e-9 |
+| shape (level-0 coordinates, through `root_geometry` and `root_step`) | 5.4e-10 |
+| 4 steps, nu | 4.4e-10 |
+| 4 steps, amplitude of step 1 | 3.2e-11 |
+| 4 steps, initial state ux, p, uxo | 1e-10 to 5.6e-9 |
+
+Not tested: the adjoint on the cylinder case, and the adjoint of the force coefficients. The shape test moved the level-0 coordinates of the Poiseuille mesh in a smooth interior field. It did not move the cylinder.
