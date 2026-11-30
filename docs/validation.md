@@ -72,3 +72,22 @@ Finite-difference checks (`test/test_phase6.jl`, 2-level Poiseuille channel, rto
 | 4 steps, initial state ux, p, uxo | 1e-10 to 5.6e-9 |
 
 Not tested: the adjoint on the cylinder case, and the adjoint of the force coefficients. The shape test moved the level-0 coordinates of the Poiseuille mesh in a smooth interior field. It did not move the cylinder.
+
+## GPU: STADE-generated CUDA step on one A30 (phase 7, partial)
+
+Case: DFG channel, 4 levels, 14 904 vertices, 29 056 cells. STADE inlined the callees into `root_geometry` and `root_step` (`tools/make_gpu.jl`) and ported them with `stade_cuda_file` (`generated/dfg4/`; the step has 382 generated kernels). The job (`tools/make_gpu_job.jl`) embedded the mesh hierarchy, the generated text and a CPU reference, and ran through the Slurm pipeline as a `single_gpu` job on `gpua30` (NVIDIA A30, driver 13.3.0, CUDA runtime 12.4.0). The raw result is in `docs/gpu_a30_step_result.json`.
+
+| Check | Result |
+|---|---|
+| `root_geometry_cuda` against the CPU geometry (sums of m, area, gx^2, kd) | relative difference 0 to 2.5e-16 |
+| 60 steps from rest against the CPU run (sums and norms of ux, uy, p) | relative difference 1.3e-16 to 3.0e-14 |
+| solve cycles at step 60, GPU against CPU (x, y, pressure) | 6, 6, 17 on both |
+| 160 steps against the CPU run | relative difference 0 to 3.4e-14 |
+| time per step, steps 61 to 160 | 95.4 ms (mean cycles 5.1, 5.6, 16.3) |
+| CPU time per step on the same mesh, one core | about 64 ms |
+
+Findings:
+- The generated CUDA code is correct on the A30 and reproduces the CPU solution to rounding.
+- The GPU is not faster at this size. The step launches several thousand small kernels. About 16 pressure cycles each run 120 Chebyshev sweeps on the 274-vertex coarsest level, and each sweep is a few launches. This is the open concern from the plan. The launch count, not the arithmetic on the fine level, sets the time.
+- Next steps, not done: a dense or otherwise fused coarsest solve; a larger mesh (58 864 vertices) where the fine-level work grows 4 times; a timing split by level. The adjoint and the force kernel were not run on the GPU.
+- The job spent about 28 minutes in the queue or compiling before the result appeared. The first geometry call took 8.7 s (compilation), the second 20 ms.
