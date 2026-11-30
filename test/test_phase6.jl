@@ -1,4 +1,4 @@
-# Phase 6: adjoint of one time step against central finite differences.
+# Phase 6: adjoint of the time step (fixed-point adjoint of the linear solves) against central finite differences.
 using Test, LinearAlgebra, Random
 using VKDMG
 
@@ -37,7 +37,7 @@ end
     wx, wy, wp = randn(n), randn(n), randn(n)
     prm0 = make_prm(; nu = 0.1, dt = 0.01, amp = 1.0, cstab = 0.05)
     A = load_step_adjoint(c)
-    sh, sc = step_adjoint!(A, c, copy(prm0), ctl; seeds = Dict("unxb" => wx, "unyb" => wy, "pnb" => wp))
+    sh = step_adjoint!(A, c, copy(prm0), ctl; seeds = Dict("unxb" => wx, "unyb" => wy, "pnb" => wp))
     println("adjoint of the step: prmb = ", sh["prmb"])
     # parameters: nu (1), dt (2), amp (8), cstab (10)
     for (k, name, h) in ((1, "nu", 1e-5), (2, "dt", 1e-7), (8, "amp", 1e-5), (10, "cstab", 1e-5))
@@ -68,7 +68,7 @@ end
     wx, wy, wp = randn(n), randn(n), randn(n)
     prm0 = make_prm(; nu = 0.1, dt = 0.01, amp = 1.0, cstab = 0.05)
     A = load_step_adjoint(c); G = load_geometry_adjoint(c)
-    sh, _ = step_adjoint!(A, c, copy(prm0), ctl; seeds = Dict("unxb" => wx, "unyb" => wy, "pnb" => wp))
+    sh = step_adjoint!(A, c, copy(prm0), ctl; seeds = Dict("unxb" => wx, "unyb" => wy, "pnb" => wp))
     seeds = Dict{String,Any}(k => v for (k, v) in sh if startswith(k, "area") || startswith(k, "gx") || startswith(k, "gy") || startswith(k, "m") && !startswith(k, "maxit") || startswith(k, "kd"))
     gs = geometry_adjoint!(G, c; seeds = seeds)
     x0 = copy(c.D["x0"]); y0 = copy(c.D["y0"])
@@ -138,4 +138,25 @@ end
         println("  initial state $(nm): adjoint ", ad, "  finite difference ", fd, "  relative difference ", abs(ad - fd) / abs(fd))
         @test abs(ad - fd) <= 1e-5 * abs(fd)
     end
+end
+
+@testset "phase 6: the gradient does not depend on the cycles of the solves" begin
+    c = prepared(2)
+    n = c.h.nv[end]
+    Random.seed!(41)
+    wx, wy, wp = randn(n), randn(n), randn(n)
+    prm0 = make_prm(; nu = 0.1, dt = 0.01, amp = 1.0, cstab = 0.05)
+    A = load_step_adjoint(c)
+    grads = Dict()
+    for (label, rtol) in (("tight", 1e-14), ("loose", 1e-7))
+        ctl = merge(default_controls(), (rtol = rtol, atol = 1e-16, maxit = 400))
+        sh = step_adjoint!(A, c, copy(prm0), ctl; seeds = Dict("unxb" => wx, "unyb" => wy, "pnb" => wp))
+        grads[label] = (sh["prmb"], sh["uxb"], c.D["nitp"][1])
+    end
+    dprm = norm(grads["tight"][1] - grads["loose"][1]) / norm(grads["tight"][1])
+    dux = norm(grads["tight"][2] - grads["loose"][2]) / norm(grads["tight"][2])
+    println("  cycles of the pressure solve: tight ", Int(grads["tight"][3]), " loose ", Int(grads["loose"][3]))
+    println("  relative change of the gradient between rtol 1e-14 and 1e-7: prmb ", dprm, ", uxb ", dux)
+    @test dprm < 1e-5
+    @test dux < 1e-5
 end

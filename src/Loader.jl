@@ -46,6 +46,7 @@ mutable struct Case
     lv::Vector{Vector{Int64}}       # velocity Dirichlet vertices of each level
     lp::Vector{Vector{Int64}}       # pressure-correction Dirichlet vertices of each level
     cyl::Vector{Int64}              # cylinder vertices of the finest level (empty if none)
+    cache::Dict{Any,Any}            # coarsest-level inverses by (list, a, b); emptied when the geometry changes
 end
 
 # Build the case: generate the code, evaluate it in a new module and allocate the arrays.
@@ -58,7 +59,10 @@ function setup_case(yaml::AbstractString; nlev::Int = 0, vel_markers = (1, 3, 4,
     texts = gen_case_texts(h.nv, h.nc, length.(lv), length.(lp))
     mod = Module(Symbol("Gen_", name))
     Base.include_string(mod, texts.geometry, "geometry.jl")
-    Base.include_string(mod, texts.step, "step.jl")
+    for (nm, txt) in texts.roots
+        Base.include_string(mod, txt, nm * ".jl")
+    end
+    Base.include_string(mod, texts.mg_solve, "mg_solve.jl")
     Base.include_string(mod, assemble(texts.lib["force_cyl"], texts.lib), "forces.jl")
     D = Dict{String,Any}()
     for k in 0:L-1
@@ -90,7 +94,7 @@ function setup_case(yaml::AbstractString; nlev::Int = 0, vel_markers = (1, 3, 4,
     end
     D["vbx"] = vbx; D["vby"] = vby
     cyl = marker_list(h, L, (cyl_marker,))
-    c = Case(h, mod, texts, D, lv, lp, cyl)
+    c = Case(h, mod, texts, D, lv, lp, cyl, Dict{Any,Any}())
     geometry!(c)
     estimate_lmax!(c)
     return c
@@ -100,33 +104,50 @@ end
 function geometry!(c::Case)
     args = geo_argnames(c.h.L)
     Base.invokelatest(c.mod.root_geometry, (c.D[a] for a in args)...)
+    empty!(c.cache)
+    return nothing
+end
+
+# Call a root of the step with the arrays of the case. prm is the parameter vector; ab the pair [a, b] of the operator root.
+function call_root!(c::Case, root::String, prm)
+    D = c.D
+    vals = [a == "prm" ? prm : D[a] for a in c.texts.rootargs[root]]
+    Base.invokelatest(getfield(c.mod, Symbol(root)), vals...)
     return nothing
 end
 
 # One time step. The arrays ux, uy, p, uxo, uyo are the state. The result goes to unx, uny, pn.
-# s holds the solver controls (see default_controls).
+# s holds the solver controls (see default_controls). Three stages and three linear solves:
+# pre, solve for the x- and y-velocity, mid, solve for the pressure correction, post.
 function step_call!(c::Case, prm::Vector{Float64}, s)
     D = c.D
-    args = c.texts.steparg
-    vals = Any[]
-    for a in args
-        if a == "prm"
-            push!(vals, prm)
-        elseif a in ("cdeg", "cratio", "cdeg0", "cratio0", "nu1", "nu2", "ncs", "rtol", "atol", "maxit")
-            push!(vals, s[Symbol(a)])
-        else
-            push!(vals, D[a])
-        end
-    end
-    Base.invokelatest(c.mod.root_step, vals...)
+    call_root!(c, "root_pre", prm)
+    a_v = prm[3] / prm[2]; b_v = prm[1]
+    D["nitx"][1] = solve!(c, :v, a_v, b_v, D["sx"], D["fx"], s)
+    D["nity"][1] = solve!(c, :v, a_v, b_v, D["sy"], D["fy"], s)
+    call_root!(c, "root_mid", prm)
+    D["nitp"][1] = solve!(c, :p, 0.0, 1.0, D["phi"], D["fp"], s)
+    call_root!(c, "root_post", prm)
     return nothing
 end
 
 # Solver controls. cdeg, cratio: degree and interval ratio of the Chebyshev smoother. nu1, nu2: smoother applications
-# before and after the coarse correction. cdeg0, cratio0: degree and ratio of the Chebyshev solve on the coarsest level.
+# before and after the coarse correction. cdeg0, cratio0, ncs: Chebyshev solve on the coarsest level (not used: the coarsest solve is a dense inverse).
 # ncs: its applications. rtol, atol: relative and absolute tolerance on the residual 2-norm.
 # maxit: cap on the cycles.
-default_controls() = (cdeg = 3, cratio = 8.0, cdeg0 = 120, cratio0 = 4000.0, nu1 = 1, nu2 = 1, ncs = 1, rtol = 1.0e-10, atol = 1.0e-13, maxit = 200)
+default_controls() = (cdeg = 4, cratio = 16.0, cdeg0 = 120, cratio0 = 4000.0, nu1 = 1, nu2 = 1, ncs = 1, rtol = 1.0e-10, atol = 1.0e-13, maxit = 200)
+
+# Inverse of the coarsest matrix a M + b K with unit rows at the Dirichlet vertices, cached until a, b or the geometry change.
+function coarse_inverse!(c::Case, which::Symbol, a, b)
+    key = (which, Float64(a), Float64(b))
+    haskey(c.cache, key) && return c.cache[key]
+    D = c.D
+    lst = which == :v ? D["lv0"] : D["lp0"]
+    inv0 = coarse_inverse(Float64(a), Float64(b), D["c2v0"], D["area0"], D["gx0"], D["gy0"], D["m0"], lst)
+    length(c.cache) > 8 && empty!(c.cache)
+    c.cache[key] = inv0
+    return inv0
+end
 
 # Solve (a M + b K) u = f at the finest level with the velocity lists (which = :v) or the pressure lists (:p).
 # u holds the first guess, with the Dirichlet values already set. Returns the number of cycles.
@@ -134,6 +155,8 @@ function solve!(c::Case, which::Symbol, a, b, u, f, s = default_controls())
     F = c.h.L - 1
     D = c.D
     args = Any[Float64(a), Float64(b), s.cdeg, s.cratio, s.cdeg0, s.cratio0, s.nu1, s.nu2, s.ncs, s.rtol, s.atol, s.maxit, D["lmax"]]
+    c.texts.coarse == :dense && push!(args, coarse_inverse!(c, which, a, b))
+    append!(args, [length(which == :v ? D["lv$(k)"] : D["lp$(k)"]) for k in 0:F])
     for k in 0:F, nm in lvl_arrays(k)
         if nm == "lst$(k)"
             push!(args, which == :v ? D["lv$(k)"] : D["lp$(k)"])
@@ -147,8 +170,7 @@ function solve!(c::Case, which::Symbol, a, b, u, f, s = default_controls())
     end
     nit = zeros(1)
     push!(args, D["rnv"], nit)
-    fn = which == :v ? c.mod.mg_vel : c.mod.mg_prs
-    Base.invokelatest(fn, args...)
+    Base.invokelatest(c.mod.mg_solve, args...)
     return Int(nit[1])
 end
 

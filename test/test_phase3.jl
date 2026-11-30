@@ -77,7 +77,7 @@ end
             f = ones(c.h.nv[end]) .* c.D["m$(F)"]
             f[c.D["lp$(F)"]] .= 0.0
             fac, _ = cycle_factor(c, 0.0, 1.0, f, 14)
-            println(name, " V-cycle factor (Chebyshev degree 3, one application each side): ", round(fac, digits = 3))
+            println(name, " V-cycle factor (Chebyshev smoother of the default controls, one application each side): ", round(fac, digits = 3))
             @test fac < 0.35
             # the Helmholtz system of a velocity step: a = c0/dt with dt = 2.5e-4
             fac2, _ = cycle_factor(c, 1.5 / 2.5e-4, 1e-3, f, 8)

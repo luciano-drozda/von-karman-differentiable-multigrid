@@ -9,15 +9,17 @@ This file records what was measured and where the result differs from the plan. 
 | Galerkin coarse operator against rediscretized operator | equal to 1e-12 (the plan said 1e-13; the two area formulas differ in rounding) |
 | Poisson on the unit square with a hole, P1 order | 2.00 |
 | V-cycle factor, velocity operator `a M + b K` | 0.05 to 0.2 |
-| Smoother | Chebyshev, degree 3, one application on each side. The plan proposed Jacobi. Jacobi gave factors 0.38 to 0.55. |
+| Smoother | Chebyshev, one application on each side. The plan proposed Jacobi, which gave factors 0.38 to 0.55. Degree 3 was used up to phase 7; degree 4 with ratio 16 is the default now (see the coarsest-level section). |
 
-## Coarsest-level conditioning (phase 5)
+## Coarsest-level conditioning (phase 5) and dense coarse solve (phase 7)
 
 The Writer hierarchies are frozen, so the cylinder polygon of level 0 stays on all levels. Level 0 must therefore contain cells of 0.008 near the cylinder. The pure Poisson operator on level 0 then has a large condition number (about 1e5). A Chebyshev coarse solve of degree 60 and ratio 800 made the pressure V-cycle stall at a factor of about 0.97 per cycle.
 
-Fix: the background mesh is coarse (mesh size 0.20, grading 0.6, 5 levels; level 0 has 274 vertices) and the coarsest Chebyshev has degree 120 and ratio 4000. The pressure V-cycle then needs 10 to 14 cycles for 1e-10, and the velocity solves need 6.
+Phase 5 fix: the background mesh is coarse (mesh size 0.20, grading 0.6, 5 levels; level 0 has 274 vertices) and the coarsest Chebyshev had degree 120 and ratio 4000. The pressure V-cycle then needed 10 to 14 cycles for 1e-10.
 
-Open item: 120 sweeps on the coarsest level are many kernel launches on a GPU. A dense direct coarse solve is the alternative. It is not implemented.
+Phase 7 replacement: the level-0 matrix (274 vertices) is assembled densely, inverted by Cholesky with unit Dirichlet rows and columns (`src/DenseCoarse.jl`), and applied by the kernel `dense_solve` (`kernels/transfer.jl`). The inverse is cached per operator (list, a, b) and cleared when the geometry changes. `assemble_dense` agrees with `helm_apply` to 1e-14. With the coarse solve exact, the pressure V-cycle was smoother-limited (factor about 0.19). A scan of the smoother gave degree 4, ratio 16, one sweep on each side. Cycles for 1e-10 are now about 5 (velocity) and 9 to 10 (pressure) against 6 and 10 to 17 before. The coarsest level costs 1 kernel instead of 120 sweeps.
+
+The inverse is a host-side input of the solve. Its dependence on the geometry and on a, b is not differentiated by STADE. The fixed-point adjoint below does not need it to be (the adjoint solve uses the same operator, and the operator parameters enter through `root_op`).
 
 ## Incompressible Navier-Stokes (phase 4)
 
@@ -47,47 +49,82 @@ Findings:
 - Level 2 is unstable at dt = 1e-3 and stable at dt = 5e-4.
 - Delta p is the pressure difference between (0.15, 0.2) and (0.25, 0.2). The FEATFLOW page gives only a plot for it, so no reference number is stated here.
 
-## Adjoint with STADE (phase 6)
+## Adjoint with STADE (phases 6 and 7)
 
-STADE v0.6.0 generated the adjoint of `root_geometry` (651 lines) and of `root_step` (8309 lines for a 2-level case) from the kernel files that `src/Codegen.jl` writes. The step has three solve loops (two velocity solves and one pressure solve) with a counted-guard form.
+### What STADE does and does not accept
 
-Findings on the STADE side:
-- With the default `keep_push_pop = true` STADE accepts the step and uses the unrolled reverse. The adjoint is then the derivative of the iterations that ran, not of the converged limit. With rtol 1e-10 the two agree to about the solver tolerance.
-- The fixed-point reverse is refused for the whole step. STADE gives two reasons: the loops nest deeper than 2, and the states `phi`, `r1`, `sx`, `sy` are read before a solve loop overwrites them. `keep_push_pop = false` also fails, because STADE cannot size the stacks from `lmax[...]`, `prm[...]` and `rnv[1]`. To use the fixed-point reverse, the solves must be separate root kernels with the linear-solve adjoint composed on the host. This is not done.
+STADE v0.6.0 generates the adjoint of `root_geometry` and, in phase 6, of one monolithic `root_step` (8309 lines for a 2-level case) from the kernel files that `src/Codegen.jl` writes.
+
+- With the default `keep_push_pop = true` STADE accepts the monolithic step and uses the unrolled reverse. The adjoint is then the derivative of the iterations that ran, not of the converged limit.
+- STADE refuses the fixed-point reverse for the whole step: the loops nest deeper than 2 and states are read before a solve loop overwrites them. `keep_push_pop = false` also fails, because STADE cannot size the stacks from `lmax[...]`, `prm[...]` and `rnv[1]`. This did not change in phase 7. The workaround is structural, not a STADE change.
 - `checkpoint = true` was not tried.
-- The memory of the unrolled reverse grows with the number of cycles of the solves. The host driver (`unsteady_adjoint!`) stores the state before every step and recomputes each step in the reverse sweep. It does not store the stacks of all steps.
 
-Finite-difference checks (`test/test_phase6.jl`, 2-level Poiseuille channel, rtol 1e-14, central differences):
+### Fixed-point adjoint by splitting the step (phase 7)
+
+The step is now five calls: `root_pre` (extrapolation, convection, pressure gradient, right-hand sides, first guesses with boundary values), a velocity solve for x and y, `root_mid` (divergence and pressure right-hand side), a pressure solve, `root_post` (projection, pressure update, boundary values). The solves are one root `mg_solve` used for velocity and pressure. For the converged solve A u = f with Dirichlet values g, the adjoint of the solve is composed on the host (`src/Adjoint.jl`):
+
+- lambda = A_ff^-1 ubar_f (one more multigrid solve with zero Dirichlet values);
+- fbar = lambda; gbar at Dirichlet vertices = ubar_D - (A lambda)_D;
+- the derivatives with respect to a, b and the geometry come from the STADE adjoint of `root_op` (out = (a M + b K) u, u fixed at the solution) seeded with -lambda;
+- the sweep runs post, pressure-solve adjoint, mid, velocity-solve adjoint, pre. Each adjoint root re-executes its primal, so the order matters for arrays that are overwritten.
+
+The result does not depend on the number of cycles of the solves, and the memory does not grow with it. The CPU adjoint of one step is about 1.5 times faster than the unrolled one.
+
+### Finite-difference checks
+
+Poiseuille channel, 2 levels, rtol 1e-14, central differences (`test/test_phase6.jl`):
 
 | Derivative | Relative difference |
 |---|---|
-| one step, nu | 1.3e-10 |
-| one step, dt | 6.9e-11 |
-| one step, inflow amplitude | 7.5e-12 |
-| one step, stabilisation `cstab` | 2.9e-7 |
-| one step, directions in ux, uy, p, uxo | 1e-9 to 2.4e-9 |
-| shape (level-0 coordinates, through `root_geometry` and `root_step`) | 5.4e-10 |
-| 4 steps, nu | 4.4e-10 |
-| 4 steps, amplitude of step 1 | 3.2e-11 |
-| 4 steps, initial state ux, p, uxo | 1e-10 to 5.6e-9 |
+| one step, nu | 9.5e-11 |
+| one step, dt | 1.1e-10 |
+| one step, inflow amplitude | 2.7e-11 |
+| one step, stabilisation `cstab` | 6.2e-7 |
+| one step, directions in ux, uy, p, uxo | 1.0e-9 to 3.8e-9 |
+| shape (level-0 coordinates, through `root_geometry` and the step roots), h = 1e-4 | 1.3e-10 |
+| 4 steps, nu | 4.3e-10 |
+| 4 steps, amplitude of step 1 | 9.1e-12 |
+| 4 steps, initial state ux, p, uxo | 2.1e-10 to 9.9e-10 |
+| gradient with solver tolerance 1e-14 against 1e-7 (pressure solve: 400 cycles against 7) | change of 1.9e-9 in the parameter gradient, 3.6e-8 in the state gradient |
 
-Not tested: the adjoint on the cylinder case, and the adjoint of the force coefficients. The shape test moved the level-0 coordinates of the Poiseuille mesh in a smooth interior field. It did not move the cylinder.
+DFG cylinder case, 3 steps from rest, drag as a force-coefficient functional through the force adjoint (`test/test_phase6b.jl`):
 
-## GPU: STADE-generated CUDA step on one A30 (phase 7, partial)
-
-Case: DFG channel, 4 levels, 14 904 vertices, 29 056 cells. STADE inlined the callees into `root_geometry` and `root_step` (`tools/make_gpu.jl`) and ported them with `stade_cuda_file` (`generated/dfg4/`; the step has 382 generated kernels). The job (`tools/make_gpu_job.jl`) embedded the mesh hierarchy, the generated text and a CPU reference, and ran through the Slurm pipeline as a `single_gpu` job on `gpua30` (NVIDIA A30, driver 13.3.0, CUDA runtime 12.4.0). The raw result is in `docs/gpu_a30_step_result.json`.
-
-| Check | Result |
+| Derivative of Cd | Relative difference |
 |---|---|
-| `root_geometry_cuda` against the CPU geometry (sums of m, area, gx^2, kd) | relative difference 0 to 2.5e-16 |
-| 60 steps from rest against the CPU run (sums and norms of ux, uy, p) | relative difference 1.3e-16 to 3.0e-14 |
-| solve cycles at step 60, GPU against CPU (x, y, pressure) | 6, 6, 17 on both |
-| 160 steps against the CPU run | relative difference 0 to 3.4e-14 |
-| time per step, steps 61 to 160 | 95.4 ms (mean cycles 5.1, 5.6, 16.3) |
-| CPU time per step on the same mesh, one core | about 64 ms |
+| nu | 1.4e-9 |
+| inflow amplitude | 1.3e-8 |
+| initial ux, random direction | 1.3e-8 |
+| initial p, random direction | 2.4e-7 |
+| shape, cylinder displaced in x, h = 1e-3 | 4.3e-6 |
+| shape, cylinder displaced in x, h = 1e-4 | 4.3e-8 |
+
+The shape case moves the cylinder polygon on level 0, so the fine-level geometry changes through the frozen refinement. Only the finest-level geometry (area, gx, gy, m) needs shadows; the coarse-level operators are rebuilt inside the solve.
+
+Still not done: an adjoint of the lift and drag over a long unsteady window, and any optimization loop. The 3-step window is a check of the adjoint, not of a shedding flow.
+
+## GPU: STADE-generated CUDA step on one A30 (phase 7)
+
+The job (`tools/make_gpu_job.jl`) embeds the mesh hierarchy, the generated text and a CPU reference, and runs through the Slurm pipeline as a `single_gpu` job on `gpua30` (NVIDIA A30, driver 13.3.0, CUDA runtime 12.4.0). STADE inlines the callees into each root (`tools/make_gpu.jl`) and `stade_cuda_file` ports them (`generated/dfg4/`, `generated/dfg5/`). Raw results: `docs/gpu_a30_forward4_result.json` (4 levels, 14 904 vertices), `docs/gpu_a30_forward5_result.json` (5 levels, 58 864 vertices). `docs/gpu_a30_step_result.json` is the phase 6 monolithic step with the Chebyshev coarse solve (95.4 ms per step) and is superseded.
+
+| Check | 14 904 vertices | 58 864 vertices |
+|---|---|---|
+| geometry root against the CPU geometry | 0 to 2.5e-16 | 0 |
+| 60 steps from rest against the CPU, norms and sums of ux, uy, p | 1.3e-16 to 3.2e-14 | 2.9e-16 to 1.1e-13 |
+| solve cycles at step 60, GPU against CPU (x, y, p) | 5, 6, 10 on both | 5, 6, 10 on both |
+| time per step, steps 61 to 160 | 21.0 ms | 30.6 ms |
+| mean cycles (x, y, p) | 4.9, 5.3, 9.4 | 5.0, 5.7, 9.9 |
+| CPU time per step on the same mesh, one core | 44 ms | 175 ms |
+| ratio CPU / GPU | 2.1 | 5.7 |
+| split: velocity solves, pressure solve, pre + mid + post | 9.1, 10.1, 0.4 ms | 13.0, 14.6, 0.5 ms |
+| first step (JIT compile of the generated kernels) | 92 s | 104 s |
 
 Findings:
-- The generated CUDA code is correct on the A30 and reproduces the CPU solution to rounding.
-- The GPU is not faster at this size. The step launches several thousand small kernels. About 16 pressure cycles each run 120 Chebyshev sweeps on the 274-vertex coarsest level, and each sweep is a few launches. This is the open concern from the plan. The launch count, not the arithmetic on the fine level, sets the time.
-- Next steps, not done: a dense or otherwise fused coarsest solve; a larger mesh (58 864 vertices) where the fine-level work grows 4 times; a timing split by level. The adjoint and the force kernel were not run on the GPU.
-- The job spent about 28 minutes in the queue or compiling before the result appeared. The first geometry call took 8.7 s (compilation), the second 20 ms.
+- The generated CUDA code reproduces the CPU solution to rounding, with the same cycle counts.
+- The phase 6 finding stands in a smaller form. Before: 95 ms per step against 64 ms on one CPU core. Now the GPU is 2.1 times faster at 14 904 vertices and 5.7 times faster at 58 864. The gain from the dense coarse solve and the better smoother is 4.5 times at the smaller size.
+- The solves are still launch-bound. A V-cycle is about 100 kernel launches, about 1 ms at 14 904 vertices. Quadrupling the vertices raises the GPU time only by 46 percent, while the CPU time grows 4 times.
+- Not done: fewer launches per cycle (fused Chebyshev sweeps, CUDA graphs), meshes above 58 864 vertices, the timing of the CPU on more than one core.
+- The Slurm template limits a job to 15 minutes. The 92 to 104 s of JIT time per root set is paid in every job.
+
+### Adjoint on the GPU: status
+
+STADE ported the step roots and `root_op` adjoints (`generated/dfg4/*_b_cuda.jl`) and the geometry adjoint. A step-adjoint job (`slurm/adjoint4.json`) reached the execution of the GPU adjoint in one run, but no run returned a comparison with the CPU adjoint: one job failed on a bug in the job script (since fixed), a later one ended on the 15-minute limit without writing a result. No GPU adjoint number is claimed. The geometry-adjoint job (`slurm/geoadjoint4.json`) was never submitted. `tools/make_gpu_job.jl ... adjoint` and `... geoadjoint` rebuild the payloads; the step-adjoint job now records its time before the first adjoint call and stops repeating calls after 600 s.

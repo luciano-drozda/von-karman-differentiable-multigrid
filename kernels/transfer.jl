@@ -97,3 +97,23 @@ function add_to(u, e, nv)
     end
     return nothing
 end
+
+# dense_solve(ainv, f, u, n)
+#
+# u = ainv * f with a dense matrix. This is the coarsest-level solve of the multigrid cycle: ainv is the inverse
+# of the coarsest matrix (with unit rows at the Dirichlet vertices), computed on the host.
+#
+# ainv: dense matrix, shape (n, n)
+# f: input vector
+# u: output vector
+# n: size
+function dense_solve(ainv, f, u, n)
+    for i = 1:n
+        s = 0.0
+        for j = 1:n
+            s = s + ainv[i, j] * f[j]
+        end
+        u[i] = s
+    end
+    return nothing
+end
