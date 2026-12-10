@@ -54,13 +54,15 @@ end
 # kx, ky, qx, qy, cx, cy: scratch fields
 # fout: length-2 output, force in x and in y
 function force_cyl(ux, uy, p, nu, c2v, area, gx, gy, m, cyl, ncyl, nc, nv, kx, ky, qx, qy, cx, cy, fout)
-    # viscous term
-    helm_apply(0.0, nu, ux, c2v, area, gx, gy, m, nc, nv, kx)
-    helm_apply(0.0, nu, uy, c2v, area, gx, gy, m, nc, nv, ky)
+    # viscous term (the literal arguments are named: STADE 0.9.0 rejects the temporaries its inliner makes for them)
+    zero = 0.0
+    stab = 1.0e-8
+    helm_apply(zero, nu, ux, c2v, area, gx, gy, m, nc, nv, kx)
+    helm_apply(zero, nu, uy, c2v, area, gx, gy, m, nc, nv, ky)
     # pressure term, integrated by parts
     pgrad_weak(p, c2v, area, gx, gy, nc, nv, qx, qy)
     # convective term
-    conv_apply(ux, uy, ux, uy, c2v, area, gx, gy, 0.0, 1.0e-8, nc, nv, cx, cy)
+    conv_apply(ux, uy, ux, uy, c2v, area, gx, gy, zero, stab, nc, nv, cx, cy)
     fout[1] = 0.0
     fout[2] = 0.0
     for k = 1:ncyl

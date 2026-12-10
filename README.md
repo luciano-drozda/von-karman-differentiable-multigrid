@@ -21,7 +21,7 @@ This branch (`claude`) is built from scratch with [STADE](https://github.com/cer
 | `configs/` | Writer YAML files: `dfg_channel` (DFG 2D-2), `poiseuille`, `poisson_square`. The meshes (`*.h5`) are not stored. |
 | `kernels/` | Differentiable kernels (geometry, operators, transfer, smoother, forces). |
 | `src/` | Code generator, loader, time driver, adjoint driver. |
-| `tools/` | `make_meshes.jl`, `make_gpu.jl`, `make_gpu_job.jl`. |
+| `tools/` | `make_meshes.jl`, `make_gpu.jl`, `make_gpu_job.jl`, `stade_repro.jl` (STADE reproducers). |
 | `scripts/` | `run_dfg.jl` (restartable cylinder run), `refine_state.jl`, `analyze_run.py`. |
 | `runs/` | CSV logs of the cylinder runs. |
 | `test/` | Tests of each phase. `test/runtests.jl` runs all of them (several minutes). |
