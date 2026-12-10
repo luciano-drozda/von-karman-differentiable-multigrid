@@ -56,25 +56,47 @@ Findings:
 STADE v0.6.0 generates the adjoint of `root_geometry` and, in phase 6, of one monolithic `root_step` (8309 lines for a 2-level case) from the kernel files that `src/Codegen.jl` writes.
 
 - With the default `keep_push_pop = true` STADE accepts the monolithic step and uses the unrolled reverse. The adjoint is then the derivative of the iterations that ran, not of the converged limit.
-- STADE refuses the fixed-point reverse for the whole step: the loops nest deeper than 2 and states are read before a solve loop overwrites them. `keep_push_pop = false` also fails, because STADE cannot size the stacks from `lmax[...]`, `prm[...]` and `rnv[1]`. This did not change in phase 7. The workaround is structural, not a STADE change.
+- STADE refuses the fixed-point reverse for the whole step: the loops nest deeper than 2 and states are read before a solve loop overwrites them. `keep_push_pop = false` also fails, because STADE cannot size the stacks from `lmax[...]`, `prm[...]` and `rnv[1]`. This is the 0.6.0 behaviour. See the 0.9.0 section below for what changed.
 - `checkpoint = true` was not tried.
 
-### STADE 0.9.0 (main, 2026-12-10)
+### STADE 0.9.0: fixed-point reverse of the whole step (2026-12-10)
 
-Checked on a local environment with STADE 0.9.0. The committed `Project.toml` and `Manifest.toml` still pin 0.6.0, because Writer's own compat is `STADE = "0.6"`. For the check, a copy of Writer with `"0.6, 0.9"` was developed into the environment. Nothing else in Writer changed.
+STADE 0.9.0 (main) lifts the nest-depth limit of the fixed-point reverse (now 4). With four changes to the generated kernel text it takes the fixed-point reverse for the whole step as one root. `gen_root_step` writes that root: `root_pre`, the two velocity solves, `root_mid`, the pressure solve, `root_post`. Its adjoint is generated with `keep_push_pop = false` and called by `step_fp_adjoint!` (`src/Adjoint.jl`).
 
-| Item | Result on 0.9.0 |
+What had to change in the kernel text (all in the `fp = true` variants `mg_solve_fp`, `root_pre_n`, `root_mid_n`, `root_post_n`; the texts used by the forward step and by the GPU runs are unchanged, byte for byte):
+- **Literal arguments in calls became named scalars.** The inliner makes a temporary for each literal argument. Inside the solve loop it counted as "a loop bound is assigned inside the body". The level sizes are now `nvlK`, `nclK`, assigned once before the loop.
+- **`lmax[k]` is read once before the loop** (`lmvK`), for the same reason.
+- **The initial residual that decides whether to run any cycle is computed from a copy of the first guess** (`uq`, `rq`). Reading the first guess `u` in a statement that STADE would differentiate, before the loop overwrites it, is refused ("state read before overwritten").
+- **The Dirichlet values of the iterate are restored from that copy at the start of each cycle** (`copy_at`). Without it STADE accepts the kernel, but the reverse sweeps never settle: the iterate keeps its Dirichlet entries from one cycle to the next, so the adjoint of those entries is carried over unchanged and does not decay. STADE then stops with "the reverse sweeps did not settle the state adjoint".
+
+Validation (`test/test_phase7.jl`, 32 checks, STADE 0.9.0):
+
+| Check | Result |
 |---|---|
-| Tests (`test/runtests.jl`, 153 tests including the finite-difference adjoint tests) | all pass, same adjoint values to the digits shown above |
-| `tools/make_gpu.jl` (inlined roots, CUDA ports, adjoints) | runs, but the generated CUDA text differs from `generated/dfg4/` (for example `mg_solve_cuda.jl` has 2126 lines against 2063). `generated/` is therefore still the 0.6.0 output that ran on the A30. The 0.9.0 text has not been run on the GPU. |
-| Nest-depth refusal | lifted (limit now 4). The `deep_nest` case of `tools/stade_repro.jl` takes the fixed-point reverse. |
-| Stale-state refusal | still there. The `monolithic` case of `tools/stade_repro.jl` keeps the unrolled reverse. |
-| `mg_solve` root, `keep_push_pop = false` | still refused. Reasons now: a loop bound is assigned inside the body (`lmax[...]` read inside the V-cycle), and `r3`, `u3` are read before the solve loop overwrites them. The error "cannot size the stacks" (`lmax[...]`, `rnv[1]`) is unchanged. |
-| New failure | 0.9.0 rejects `__inl_…` names that its own inliner builds when a kernel passes an expression or literal argument to another kernel and is inlined into a root (case `nested_inline`). `force_cyl` hit it. `kernels/forces.jl` now passes named variables, which is valid on both versions. |
+| Poiseuille, 2 levels, solves at rtol 1e-12: fixed-point adjoint against the host-composed adjoint, parameters | 7e-14 |
+| same, state shadows ux, uy, p, uxo, uyo | 9e-14 to 9e-13 |
+| same, finest-level geometry shadows | 1.3e-13 to 9e-12 |
+| coarse-level geometry shadows | exactly 0 |
+| fixed-point reverse: forward iterations of the three solves, most sweeps in one reverse | 29, 11 (worst final over first norm 1.6e-23) |
+| gradient at rtol 1e-8 (19 iterations) against rtol 1e-12 (29 iterations) | change of 6.9e-10 in the parameter gradient |
+| finite differences: nu, dt, amplitude | 8e-11, 1.5e-10, 9e-13 |
+| finite differences: cstab | 9.6e-7 (as for the host-composed adjoint) |
+| finite differences: directions in ux, p | 6.6e-10, 4.8e-9 |
+| DFG cylinder, 3 levels, one step: against the host-composed adjoint, parameters, state, finest geometry | 3e-12 to 2e-11 |
 
-So the whole-step fixed-point reverse is still not obtained from STADE. The split with a host-composed solve adjoint remains in use.
+Remarks:
+- The fixed-point reverse needs converged solves. At rtol 1e-14 the pressure solve stagnates at the rounding floor and stops on its cap (400 cycles); the generated adjoint then raises "the loop stopped on its cap". Use rtol 1e-12 or looser (the production default is 1e-10).
+- The generated adjoint re-executes the whole step, so it does not need the forward state of the solves. It does not scale to many steps by itself: the multi-step driver still stores the state of every step.
+- The coarsest inverse `ainv0` is a host input. STADE does not differentiate it, and the result is still exact, because at the converged solution the residual is zero and the derivative of the preconditioner does not enter.
 
-### Fixed-point adjoint by splitting the step (phase 7)
+Other findings on 0.9.0:
+- All tests pass: 185 checks (`test/runtests.jl` on 0.6.0 passes 153 and skips `test_phase7.jl`).
+- `tools/make_gpu.jl` runs on 0.9.0, but its CUDA text differs from `generated/dfg4/`. `generated/` is therefore still the 0.6.0 output that ran on the A30. With the `fpstep` option the adjoint of `root_step` is generated and ported to CUDA (52 412 lines, about 150 s of STADE time). It has not been run on the GPU.
+- The stale-state rule is still there in general. The `monolithic` case of `tools/stade_repro.jl` is still refused. Moving the first-guess read to a copy, as above, is the workaround.
+- 0.9.0 rejects the `__inl_…` names that its own inliner builds when a kernel passes an expression or literal argument to another kernel and is inlined into a root (case `nested_inline` of `tools/stade_repro.jl`). `force_cyl` and the `*_n` roots pass named variables.
+- The committed `Project.toml` allows STADE `0.6, 0.9`, and `Manifest.toml` stays at 0.6.0, because Writer's own compat is `STADE = "0.6"`. To run phase 7, bump that line in Writer, then `Pkg.update("STADE")`.
+
+### Fixed-point adjoint by splitting the step (phase 7, STADE 0.6.0)
 
 The step is now five calls: `root_pre` (extrapolation, convection, pressure gradient, right-hand sides, first guesses with boundary values), a velocity solve for x and y, `root_mid` (divergence and pressure right-hand side), a pressure solve, `root_post` (projection, pressure update, boundary values). The solves are one root `mg_solve` used for velocity and pressure. For the converged solve A u = f with Dirichlet values g, the adjoint of the solve is composed on the host (`src/Adjoint.jl`):
 

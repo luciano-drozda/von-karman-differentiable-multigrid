@@ -84,6 +84,7 @@ function setup_case(yaml::AbstractString; nlev::Int = 0, vel_markers = (1, 3, 4,
         D[sname] = zeros(n)
     end
     D["fout"] = zeros(2)
+    D["uq"] = zeros(h.nv[end]); D["rq"] = zeros(h.nv[end])
     D["rnv"] = zeros(1); D["nitx"] = zeros(1); D["nity"] = zeros(1); D["nitp"] = zeros(1)
     # unit-amplitude Dirichlet values of the velocity on the finest list
     vbx = zeros(length(lv[L])); vby = zeros(length(lv[L]))

@@ -45,8 +45,14 @@ lvl_arrays(k; par = true) = vcat(["c2v$(k)", "area$(k)", "gx$(k)", "gy$(k)", "m$
 # V-cycle solver for (a M + b K) u = f on all levels. Level 0 is the coarsest.
 # nv, nc: sizes of the levels (literal in the text). The lengths nb0 ... nbF of the Dirichlet lists are arguments,
 # so that one solver serves the velocity and the pressure correction.
-function gen_mg_solve(name, nv::Vector{Int}, nc::Vector{Int}; coarse::Symbol = :dense)
+function gen_mg_solve(name, nv::Vector{Int}, nc::Vector{Int}; coarse::Symbol = :dense, fp::Bool = false)
     L = length(nv)
+    # fp = true writes the solver for STADE's fixed-point reverse (see gen_root_step): sizes and eigenvalue bounds are named scalars
+    # assigned once before the cycles, the initial residual is computed from a copy of the first guess in scratch fields (uq, rq),
+    # and the Dirichlet values are restored from that copy at the start of every cycle.
+    NV(k) = fp ? "nvl$(k)" : string(nv[k+1])
+    NC(k) = fp ? "ncl$(k)" : string(nc[k+1])
+    LM(k) = fp ? "lmv$(k)" : "lmax[$(k+1)]"
     F = L - 1
     io = IOBuffer()
     args = ["a", "b", "cdeg", "cratio", "cdeg0", "cratio0", "nu1", "nu2", "ncs", "rtol", "atol", "maxit", "lmax"]
@@ -55,7 +61,7 @@ function gen_mg_solve(name, nv::Vector{Int}, nc::Vector{Int}; coarse::Symbol = :
     for k in 0:F
         append!(args, lvl_arrays(k))
     end
-    append!(args, ["rnv", "niter"])
+    append!(args, fp ? ["uq", "rq", "rnv", "niter"] : ["rnv", "niter"])
     println(io, "# $(name)(", join(args, ", "), ")")
     println(io, "#")
     println(io, "# Multigrid V-cycles for (a M + b K) u = f with Dirichlet vertices. The cycles repeat in a counted loop")
@@ -73,37 +79,60 @@ function gen_mg_solve(name, nv::Vector{Int}, nc::Vector{Int}; coarse::Symbol = :
     println(io, "# u, f: solution and right-hand side of each level (only the finest ones are used on entry)")
     println(io, "# rnv: length-1 scratch for the norms; niter: length-1 output, number of cycles done")
     println(io, "function $(name)(", join(args, ", "), ")")
+    if fp
+        println(io, "    # sizes of the levels, named so that the solve loop has no literal argument")
+        for k in 0:F
+            println(io, "    nvl$(k) = $(nv[k+1])")
+            println(io, "    ncl$(k) = $(nc[k+1])")
+        end
+        println(io, "    # eigenvalue bounds, read once before the cycles")
+        for k in 0:F
+            println(io, "    lmv$(k) = lmax[$(k+1)]")
+        end
+    end
     println(io, "    # diagonal of the matrix on every level")
     for k in 0:F
-        println(io, "    diag_set(a, b, m$(k), kd$(k), $(nv[k+1]), dg$(k))")
+        println(io, "    diag_set(a, b, m$(k), kd$(k), $(NV(k)), dg$(k))")
     end
     println(io, "    # the right-hand side has no meaning at a Dirichlet vertex")
     println(io, "    zero_at(f$(F), lst$(F), nb$(F))")
-    println(io, "    sqnorm_set(f$(F), $(nv[F+1]), rnv)")
+    println(io, "    sqnorm_set(f$(F), $(NV(F)), rnv)")
     println(io, "    tolsq = rtol * rtol * rnv[1] + atol * atol")
-    println(io, "    residual_set(a, b, u$(F), f$(F), c2v$(F), area$(F), gx$(F), gy$(F), m$(F), lst$(F), nb$(F), $(nc[F+1]), $(nv[F+1]), r$(F))")
-    println(io, "    sqnorm_set(r$(F), $(nv[F+1]), rnv)")
+    if fp
+        println(io, "    # the initial residual only decides whether to run the cycles: it is computed from a copy of the first guess")
+        println(io, "    # in scratch fields that the cycles do not overwrite")
+        println(io, "    copy_to(u$(F), $(NV(F)), uq)")
+        println(io, "    residual_set(a, b, uq, f$(F), c2v$(F), area$(F), gx$(F), gy$(F), m$(F), lst$(F), nb$(F), $(NC(F)), $(NV(F)), rq)")
+        println(io, "    sqnorm_set(rq, $(NV(F)), rnv)")
+    else
+        println(io, "    residual_set(a, b, u$(F), f$(F), c2v$(F), area$(F), gx$(F), gy$(F), m$(F), lst$(F), nb$(F), $(NC(F)), $(NV(F)), r$(F))")
+        println(io, "    sqnorm_set(r$(F), $(NV(F)), rnv)")
+    end
     println(io, "    rn = rnv[1]")
     println(io, "    niter[1] = 0.0")
     println(io, "    for kk = 1:maxit")
     println(io, "        if rn > tolsq")
+    if fp
+        println(io, "            # the Dirichlet values are restored from the copy of the first guess, not carried over from the last cycle")
+        println(io, "            copy_at(u$(F), lst$(F), uq, nb$(F))")
+    end
     cnt = 0
     nxt() = (cnt += 1; cnt)
-    sweep(k) = k == 0 ? "cheb_sweep(a, b, lmax[1], cratio0, cdeg0, u0, f0, r0, e0, dg0, c2v0, area0, gx0, gy0, m0, lst0, nb0, $(nc[1]), $(nv[1]))" : "cheb_sweep(a, b, lmax[$(k+1)], cratio, cdeg, u$(k), f$(k), r$(k), e$(k), dg$(k), c2v$(k), area$(k), gx$(k), gy$(k), m$(k), lst$(k), nb$(k), $(nc[k+1]), $(nv[k+1]))"
+    sweep(k) = k == 0 ? "cheb_sweep(a, b, $(LM(0)), cratio0, cdeg0, u0, f0, r0, e0, dg0, c2v0, area0, gx0, gy0, m0, lst0, nb0, $(NC(0)), $(NV(0)))" : "cheb_sweep(a, b, $(LM(k)), cratio, cdeg, u$(k), f$(k), r$(k), e$(k), dg$(k), c2v$(k), area$(k), gx$(k), gy$(k), m$(k), lst$(k), nb$(k), $(NC(k)), $(NV(k)))"
     # down leg
     for k in F:-1:1
         println(io, "            # level $(k): pre-smooth, residual, restrict to level $(k-1)")
         println(io, "            for sa$(nxt()) = 1:nu1")
         println(io, "                ", sweep(k))
         println(io, "            end")
-        println(io, "            residual_set(a, b, u$(k), f$(k), c2v$(k), area$(k), gx$(k), gy$(k), m$(k), lst$(k), nb$(k), $(nc[k+1]), $(nv[k+1]), r$(k))")
-        println(io, "            restrict_to(r$(k), par$(k), $(nv[k+1]), $(nv[k]), f$(k-1))")
+        println(io, "            residual_set(a, b, u$(k), f$(k), c2v$(k), area$(k), gx$(k), gy$(k), m$(k), lst$(k), nb$(k), $(NC(k)), $(NV(k)), r$(k))")
+        println(io, "            restrict_to(r$(k), par$(k), $(NV(k)), $(NV(k-1)), f$(k-1))")
         println(io, "            zero_at(f$(k-1), lst$(k-1), nb$(k-1))")
-        println(io, "            fill_zero(u$(k-1), $(nv[k]))")
+        println(io, "            fill_zero(u$(k-1), $(NV(k-1)))")
     end
     if coarse == :dense
         println(io, "            # coarsest level: dense inverse")
-        println(io, "            dense_solve(ainv0, f0, u0, $(nv[1]))")
+        println(io, "            dense_solve(ainv0, f0, u0, $(NV(0)))")
     else
         println(io, "            # coarsest level: Chebyshev polynomial of high degree")
         println(io, "            for sb$(nxt()) = 1:ncs")
@@ -113,16 +142,16 @@ function gen_mg_solve(name, nv::Vector{Int}, nc::Vector{Int}; coarse::Symbol = :
     # up leg
     for k in 1:F
         println(io, "            # level $(k): prolong the correction, post-smooth")
-        println(io, "            prolong_set(u$(k-1), par$(k), $(nv[k+1]), e$(k))")
+        println(io, "            prolong_set(u$(k-1), par$(k), $(NV(k)), e$(k))")
         println(io, "            zero_at(e$(k), lst$(k), nb$(k))")
-        println(io, "            add_to(u$(k), e$(k), $(nv[k+1]))")
+        println(io, "            add_to(u$(k), e$(k), $(NV(k)))")
         println(io, "            for sc$(nxt()) = 1:nu2")
         println(io, "                ", sweep(k))
         println(io, "            end")
     end
     println(io, "            # residual at the finest level and its squared norm")
-    println(io, "            residual_set(a, b, u$(F), f$(F), c2v$(F), area$(F), gx$(F), gy$(F), m$(F), lst$(F), nb$(F), $(nc[F+1]), $(nv[F+1]), r$(F))")
-    println(io, "            sqnorm_set(r$(F), $(nv[F+1]), rnv)")
+    println(io, "            residual_set(a, b, u$(F), f$(F), c2v$(F), area$(F), gx$(F), gy$(F), m$(F), lst$(F), nb$(F), $(NC(F)), $(NV(F)), r$(F))")
+    println(io, "            sqnorm_set(r$(F), $(NV(F)), rnv)")
     println(io, "            rn = rnv[1]")
     println(io, "            niter[1] = niter[1] + 1.0")
     println(io, "        end")
@@ -184,8 +213,10 @@ const PRM_UNPACK = ["    nu = prm[1]", "    dt = prm[2]", "    bd0 = prm[3]", " 
                     "    amp = prm[8]", "    chi = prm[9]", "    cstab = prm[10]", "    epsv = prm[11]"]
 
 # Stage 1: right-hand sides of the tentative velocity and the first guesses (with the Dirichlet values).
-function gen_root_pre(nv, nc, nbv; name = "root_pre")
+function gen_root_pre(nv, nc, nbv; name = "root_pre", named::Bool = false)
     F = length(nv) - 1; n = nv[F+1]; ncf = nc[F+1]
+    SZ = named ? "nnc, nn" : "$(ncf), $(n)"
+    NB = named ? "nnb" : "$(nbv[F+1])"
     args = ["prm", "c2v$(F)", "area$(F)", "gx$(F)", "gy$(F)", "m$(F)", "lv$(F)", "vbx", "vby", "ux", "uy", "p", "uxo", "uyo",
             "fx", "fy", "sx", "sy", "wx", "wy", "cvx", "cvy", "gpx", "gpy"]
     io = IOBuffer()
@@ -201,29 +232,31 @@ function gen_root_pre(nv, nc, nbv; name = "root_pre")
     println(io, "# fx, fy, sx, sy: outputs; wx, wy, cvx, cvy, gpx, gpy: scratch")
     println(io, "function $(name)(", join(args, ", "), ")")
     foreach(l -> println(io, l), PRM_UNPACK)
+    named && (println(io, "    nn = $(n)"); println(io, "    nnc = $(ncf)"); println(io, "    nnb = $(nbv[F+1])"))
     println(io, "    # extrapolated convecting velocity")
     println(io, "    for i1 = 1:$(n)")
     println(io, "        wx[i1] = ex1 * ux[i1] + ex2 * uxo[i1]")
     println(io, "        wy[i1] = ex1 * uy[i1] + ex2 * uyo[i1]")
     println(io, "    end")
-    println(io, "    conv_apply(wx, wy, ux, uy, c2v$(F), area$(F), gx$(F), gy$(F), cstab, epsv, $(ncf), $(n), cvx, cvy)")
-    println(io, "    grad_apply(p, c2v$(F), area$(F), gx$(F), gy$(F), $(ncf), $(n), gpx, gpy)")
+    println(io, "    conv_apply(wx, wy, ux, uy, c2v$(F), area$(F), gx$(F), gy$(F), cstab, epsv, $(SZ), cvx, cvy)")
+    println(io, "    grad_apply(p, c2v$(F), area$(F), gx$(F), gy$(F), $(SZ), gpx, gpy)")
     println(io, "    for i2 = 1:$(n)")
     println(io, "        fx[i2] = m$(F)[i2] / dt * (bd1 * ux[i2] + bd2 * uxo[i2]) - cvx[i2] - gpx[i2]")
     println(io, "        fy[i2] = m$(F)[i2] / dt * (bd1 * uy[i2] + bd2 * uyo[i2]) - cvy[i2] - gpy[i2]")
     println(io, "        sx[i2] = ux[i2]")
     println(io, "        sy[i2] = uy[i2]")
     println(io, "    end")
-    println(io, "    set_at(sx, lv$(F), vbx, amp, $(nbv[F+1]))")
-    println(io, "    set_at(sy, lv$(F), vby, amp, $(nbv[F+1]))")
+    println(io, "    set_at(sx, lv$(F), vbx, amp, $(NB))")
+    println(io, "    set_at(sy, lv$(F), vby, amp, $(NB))")
     println(io, "    return nothing")
     println(io, "end")
     return String(take!(io)), args
 end
 
 # Stage 2: right-hand side of the pressure correction from the tentative velocity.
-function gen_root_mid(nv, nc; name = "root_mid")
+function gen_root_mid(nv, nc; name = "root_mid", named::Bool = false)
     F = length(nv) - 1; n = nv[F+1]; ncf = nc[F+1]
+    SZ = named ? "nnc, nn" : "$(ncf), $(n)"
     args = ["prm", "c2v$(F)", "area$(F)", "gx$(F)", "gy$(F)", "sx", "sy", "dv", "fp", "phi"]
     io = IOBuffer()
     println(io, "# $(name)(", join(args, ", "), ")")
@@ -235,7 +268,8 @@ function gen_root_mid(nv, nc; name = "root_mid")
     println(io, "# c2v, area, gx, gy: geometry of the finest level; sx, sy: tentative velocity; dv, fp, phi: outputs")
     println(io, "function $(name)(", join(args, ", "), ")")
     foreach(l -> println(io, l), PRM_UNPACK)
-    println(io, "    div_apply(sx, sy, c2v$(F), area$(F), gx$(F), gy$(F), $(ncf), $(n), dv)")
+    named && (println(io, "    nn = $(n)"); println(io, "    nnc = $(ncf)"))
+    println(io, "    div_apply(sx, sy, c2v$(F), area$(F), gx$(F), gy$(F), $(SZ), dv)")
     println(io, "    for i3 = 1:$(n)")
     println(io, "        fp[i3] = -bd0 / dt * dv[i3]")
     println(io, "        phi[i3] = 0.0")
@@ -246,8 +280,10 @@ function gen_root_mid(nv, nc; name = "root_mid")
 end
 
 # Stage 3: velocity and pressure update.
-function gen_root_post(nv, nc, nbv; name = "root_post")
+function gen_root_post(nv, nc, nbv; name = "root_post", named::Bool = false)
     F = length(nv) - 1; n = nv[F+1]; ncf = nc[F+1]
+    SZ = named ? "nnc, nn" : "$(ncf), $(n)"
+    NB = named ? "nnb" : "$(nbv[F+1])"
     args = ["prm", "c2v$(F)", "area$(F)", "gx$(F)", "gy$(F)", "m$(F)", "lv$(F)", "vbx", "vby", "sx", "sy", "phi", "dv", "p", "unx", "uny", "pn", "qx", "qy"]
     io = IOBuffer()
     println(io, "# $(name)(", join(args, ", "), ")")
@@ -260,14 +296,15 @@ function gen_root_post(nv, nc, nbv; name = "root_post")
     println(io, "# unx, uny, pn: outputs, velocity and pressure at step n+1; qx, qy: scratch")
     println(io, "function $(name)(", join(args, ", "), ")")
     foreach(l -> println(io, l), PRM_UNPACK)
-    println(io, "    grad_apply(phi, c2v$(F), area$(F), gx$(F), gy$(F), $(ncf), $(n), qx, qy)")
+    named && (println(io, "    nn = $(n)"); println(io, "    nnc = $(ncf)"); println(io, "    nnb = $(nbv[F+1])"))
+    println(io, "    grad_apply(phi, c2v$(F), area$(F), gx$(F), gy$(F), $(SZ), qx, qy)")
     println(io, "    for i4 = 1:$(n)")
     println(io, "        unx[i4] = sx[i4] - dt / bd0 * qx[i4] / m$(F)[i4]")
     println(io, "        uny[i4] = sy[i4] - dt / bd0 * qy[i4] / m$(F)[i4]")
     println(io, "        pn[i4] = p[i4] + phi[i4] - chi * nu * dv[i4] / m$(F)[i4]")
     println(io, "    end")
-    println(io, "    set_at(unx, lv$(F), vbx, amp, $(nbv[F+1]))")
-    println(io, "    set_at(uny, lv$(F), vby, amp, $(nbv[F+1]))")
+    println(io, "    set_at(unx, lv$(F), vbx, amp, $(NB))")
+    println(io, "    set_at(uny, lv$(F), vby, amp, $(NB))")
     println(io, "    return nothing")
     println(io, "end")
     return String(take!(io)), args
@@ -289,6 +326,53 @@ function gen_root_op(nv, nc; name = "root_op")
     return String(take!(io)), args
 end
 
+# The whole time step as one root: pre, the two velocity solves, mid, the pressure solve, post. It exists to be differentiated
+# by STADE with the fixed-point reverse of the three solve loops (src/Adjoint.jl, load_step_fp_adjoint). The forward step
+# uses the separate roots. Dirichlet lists: lvK for the velocity, lpK for the pressure correction; ainvv, ainvp: coarsest inverses.
+function gen_root_step(nv, nc, nbv, nbp; name = "root_step", coarse = :dense)
+    F = length(nv) - 1
+    args = ["prm", "cdeg", "cratio", "cdeg0", "cratio0", "nu1", "nu2", "ncs", "rtol", "atol", "maxit", "lmax", "ainvv", "ainvp"]
+    append!(args, ["nbv$(k)" for k in 0:F]); append!(args, ["nbp$(k)" for k in 0:F])
+    lvl(k, lst) = [nm == "lst$(k)" ? lst : nm for nm in lvl_arrays(k)]
+    for k in 0:F
+        append!(args, [nm for nm in lvl_arrays(k) if nm != "lst$(k)" && !(k == F && nm in ("u$(F)", "f$(F)"))])
+        append!(args, ["lv$(k)", "lp$(k)"])
+    end
+    append!(args, ["vbx", "vby", "ux", "uy", "p", "uxo", "uyo", "fx", "fy", "sx", "sy", "wx", "wy", "cvx", "cvy", "gpx", "gpy", "dv", "fp", "phi",
+                   "unx", "uny", "pn", "qx", "qy", "uq", "rq", "rnv", "niter"])
+    call(which, u, f) = begin
+        lst(k) = which == :v ? "lv$(k)" : "lp$(k)"
+        nb = which == :v ? ["nbv$(k)" for k in 0:F] : ["nbp$(k)" for k in 0:F]
+        a = which == :v ? ["av", "bv"] : ["apr", "bpr"]
+        lv = String[]
+        for k in 0:F
+            for nm in lvl_arrays(k)
+                push!(lv, nm == "lst$(k)" ? lst(k) : (k == F && nm == "u$(F)") ? u : (k == F && nm == "f$(F)") ? f : nm)
+            end
+        end
+        "    mg_solve_fp(" * join(vcat(a, ["cdeg", "cratio", "cdeg0", "cratio0", "nu1", "nu2", "ncs", "rtol", "atol", "maxit", "lmax"],
+                                    coarse == :dense ? [which == :v ? "ainvv" : "ainvp"] : String[], nb, lv, ["uq", "rq", "rnv", "niter"]), ", ") * ")"
+    end
+    io = IOBuffer()
+    println(io, "# $(name)(", join(args, ", "), ")")
+    println(io, "#")
+    println(io, "# One time step as a single root: root_pre, velocity solves for x and y, root_mid, pressure solve, root_post.")
+    println(io, "function $(name)(", join(args, ", "), ")")
+    println(io, "    root_pre_n(prm, c2v$(F), area$(F), gx$(F), gy$(F), m$(F), lv$(F), vbx, vby, ux, uy, p, uxo, uyo, fx, fy, sx, sy, wx, wy, cvx, cvy, gpx, gpy)")
+    println(io, "    av = prm[3] / prm[2]")
+    println(io, "    bv = prm[1]")
+    println(io, "    apr = 0.0")
+    println(io, "    bpr = 1.0")
+    println(io, call(:v, "sx", "fx"))
+    println(io, call(:v, "sy", "fy"))
+    println(io, "    root_mid_n(prm, c2v$(F), area$(F), gx$(F), gy$(F), sx, sy, dv, fp, phi)")
+    println(io, call(:p, "phi", "fp"))
+    println(io, "    root_post_n(prm, c2v$(F), area$(F), gx$(F), gy$(F), m$(F), lv$(F), vbx, vby, sx, sy, phi, dv, p, unx, uny, pn, qx, qy)")
+    println(io, "    return nothing")
+    println(io, "end")
+    return String(take!(io)), args
+end
+
 # Stage-1 texts of one case: the kernels, the two solvers, the geometry root and the step roots.
 function gen_case_texts(nv, nc, nbv, nbp; coarse = :dense)
     lib = copy(kernel_library())
@@ -299,8 +383,15 @@ function gen_case_texts(nv, nc, nbv, nbp; coarse = :dense)
     mid, midarg = gen_root_mid(nv, nc)
     post, postarg = gen_root_post(nv, nc, nbv)
     op, oparg = gen_root_op(nv, nc)
-    roots = Dict("root_pre" => assemble(pre, lib), "root_mid" => assemble(mid, lib), "root_post" => assemble(post, lib), "root_op" => assemble(op, lib))
-    rootargs = Dict("root_pre" => prearg, "root_mid" => midarg, "root_post" => postarg, "root_op" => oparg)
+    # the whole step as one root for STADE's fixed-point reverse: fp variants of the solver and of the stages
+    lib["mg_solve_fp"] = gen_mg_solve("mg_solve_fp", nv, nc; coarse = coarse, fp = true)
+    lib["root_pre_n"] = gen_root_pre(nv, nc, nbv; name = "root_pre_n", named = true)[1]
+    lib["root_mid_n"] = gen_root_mid(nv, nc; name = "root_mid_n", named = true)[1]
+    lib["root_post_n"] = gen_root_post(nv, nc, nbv; name = "root_post_n", named = true)[1]
+    stp, steparg = gen_root_step(nv, nc, nbv, nbp; coarse = coarse)
+    roots = Dict("root_pre" => assemble(pre, lib), "root_mid" => assemble(mid, lib), "root_post" => assemble(post, lib), "root_op" => assemble(op, lib),
+                 "root_step" => assemble(stp, lib))
+    rootargs = Dict("root_step" => steparg, "root_pre" => prearg, "root_mid" => midarg, "root_post" => postarg, "root_op" => oparg)
     return (geometry = assemble(geo, lib), roots = roots, rootargs = rootargs, coarse = coarse,
             mg_solve = assemble(mg, lib), lib = lib)
 end

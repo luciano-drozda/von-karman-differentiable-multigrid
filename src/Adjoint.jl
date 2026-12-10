@@ -21,40 +21,45 @@ mutable struct AdjRoot
     root::String
     names::Vector{String}          # names in the signature of root_b
     primal::Set{String}            # names of the primal arguments
+    initargs::Vector{String}       # arguments of initstacks_root_b (the integers that size the stacks)
 end
 
 const GeometryAdjoint = AdjRoot
 
 # Generate the adjoint of a root text with STADE (default keep_push_pop), load it and parse the signature.
-function load_adjroot(text::AbstractString, root::AbstractString; dir = mktempdir())
+function load_adjroot(text::AbstractString, root::AbstractString; dir = mktempdir(), keep_push_pop = true)
     fin = joinpath(dir, root * ".jl"); write(fin, text)
     fout = joinpath(dir, root * "_b.jl")
-    stade_adjoint_file(fin, fout; keep_push_pop = true)
+    stade_adjoint_file(fin, fout; keep_push_pop = keep_push_pop)
     txt = read(fout, String)
     mod = Module(Symbol("Adj_", root, "_", abs(hash(fout))))
     Base.include_string(mod, txt, fout)
     m = match(Regex("function " * root * "_b\\((.*?)\\)\\n"), txt)
     pm = match(Regex("function " * root * "\\((.*?)\\)\\n"), txt)
-    return AdjRoot(mod, String(root), String.(strip.(split(m.captures[1], ","))), Set(String.(strip.(split(pm.captures[1], ",")))))
+    im = match(Regex("function initstacks_" * root * "_b\\((.*?)\\)\n"), txt)
+    initargs = im === nothing ? String[] : String.(filter(!isempty, strip.(split(im.captures[1], ","))))
+    return AdjRoot(mod, String(root), String.(strip.(split(m.captures[1], ","))), Set(String.(strip.(split(pm.captures[1], ",")))), initargs)
 end
 
 # One forward and reverse sweep of a root. prim(name) gives the primal value of an argument. seeds maps the name of a
 # shadow ("fxb", ...) to an array; the other shadows start at zero. Returns the shadows by name.
 function call_adjroot(A::AdjRoot, prim, seeds = Dict{String,Any}())
     init = Symbol("initstacks_", A.root, "_b")
-    stacks = isdefined(A.mod, init) ? Base.invokelatest(getfield(A.mod, init)) : ()
+    stacks = isdefined(A.mod, init) ? Base.invokelatest(getfield(A.mod, init), [prim(nm) for nm in A.initargs]...) : ()
     ist = 0
     shadows = Dict{String,Any}()
     vals = Any[]
     for nm in A.names
-        if endswith(nm, "_stack")
+        if endswith(nm, "_stack") || nm == "fp_info"
             ist += 1; push!(vals, stacks[ist])
+            nm == "fp_info" && (shadows["fp_info"] = stacks[ist])
         elseif nm in A.primal
             push!(vals, prim(nm))
         else
             base = nm[1:end-1]
             @assert endswith(nm, "b") && base in A.primal "unknown argument $nm"
-            sh = haskey(seeds, nm) ? Float64.(copy(seeds[nm])) : zeros(size(prim(base)))
+            pb = prim(base)
+            sh = pb isa Number ? 0.0 : haskey(seeds, nm) ? Float64.(copy(seeds[nm])) : zeros(size(pb))
             shadows[nm] = sh; push!(vals, sh)
         end
     end
@@ -123,6 +128,33 @@ function step_adjoint!(A::StepAdjoint, c::Case, prm::Vector{Float64}, s; seeds =
     out = Dict{String,Any}("uxb" => pre["uxb"], "uyb" => pre["uyb"], "pb" => pre["pb"] .+ post["pb"], "uxob" => pre["uxob"], "uyob" => pre["uyob"], "prmb" => prmb)
     merge!(out, geo)
     return out
+end
+
+# Adjoint of the whole step root (root_step) with STADE's fixed-point reverse of its three solve loops. The generated adjoint
+# re-executes the step, so c is left unchanged. seeds as for step_adjoint!. Returns the same shadows ("uxb", "uyb", "pb", "uxob", "uyob",
+# "prmb", finest-level geometry) and the shadows of the coarse-level geometry ("area0b", ...) in the same Dict.
+function load_step_fp_adjoint(c::Case; dir = mktempdir())
+    return load_adjroot(c.texts.roots["root_step"], "root_step"; dir = dir, keep_push_pop = false)
+end
+
+function step_fp_adjoint!(A::AdjRoot, c::Case, prm::Vector{Float64}, s; seeds = Dict{String,Vector{Float64}}())
+    D = c.D
+    a_v = prm[3] / prm[2]; b_v = prm[1]
+    ctl = Dict{String,Any}("cdeg" => s.cdeg, "cratio" => s.cratio, "cdeg0" => s.cdeg0, "cratio0" => s.cratio0, "nu1" => s.nu1, "nu2" => s.nu2,
+                           "ncs" => s.ncs, "rtol" => s.rtol, "atol" => s.atol, "maxit" => s.maxit)
+    function prim(nm)
+        nm == "prm" && return copy(prm)
+        haskey(ctl, nm) && return ctl[nm]
+        nm == "ainvv" && return coarse_inverse!(c, :v, a_v, b_v)
+        nm == "ainvp" && return coarse_inverse!(c, :p, 0.0, 1.0)
+        m = match(r"^nb([vp])(\d+)$", nm)
+        m === nothing || return length(D[(m[1] == "v" ? "lv" : "lp") * m[2]])
+        nm == "niter" && return zeros(1)
+        return copy(D[nm])
+    end
+    sh = call_adjroot(A, prim, Dict{String,Any}("unxb" => seeds["unxb"], "unyb" => seeds["unyb"], "pnb" => seeds["pnb"]))
+    STADE.agen_adjoint_fixedpoint_check(sh["fp_info"])
+    return sh
 end
 
 # Adjoint of the geometry root: the shadows of the coordinates of level 0 (x0b, y0b) from the shadows of

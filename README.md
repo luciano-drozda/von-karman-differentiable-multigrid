@@ -42,8 +42,8 @@ python3 scripts/analyze_run.py runs/mytag.csv 8.0
 
 Validated on the CPU: linear solvers, Poiseuille accuracy, DFG 2D-2 (St and max Cd within about 1 percent of the reference on the finest level run; max Cl about 10 percent high), and a fixed-point adjoint of the step against finite differences: state, nu, dt, inflow amplitude, shape (Poiseuille, 1e-6 or better), and on the cylinder case the drag with respect to nu, amplitude, initial state and cylinder position (1e-7 or better, 4e-8 for the shape). The gradient does not depend on the solver tolerance. See `docs/validation.md`.
 
-The fixed-point adjoint needs the step split into roots, because STADE refuses a fixed-point reverse of the monolithic step. The solve adjoint is composed on the host.
+With STADE 0.6.0 the fixed-point adjoint needs the step split into roots, because STADE refuses a fixed-point reverse of the monolithic step; the solve adjoint is then composed on the host. With STADE 0.9.0 (Writer's compat has to allow it first) STADE takes the fixed-point reverse of the whole step as one root, after four changes to the kernel text. It matches the host-composed adjoint to about 1e-12 and finite differences (`test/test_phase7.jl`). It is not yet run on the GPU.
 
 GPU: the STADE-generated CUDA step runs on one A30 and matches the CPU to about 1e-13. It takes 21 ms per step at 14 904 vertices (CPU, one core: 44 ms) and 31 ms at 58 864 vertices (CPU: 175 ms). The solves are still launch-bound.
 
-Not done or not validated: the GPU adjoint (no comparison with the CPU adjoint has returned from the cluster), the adjoint over a long shedding window, the rotational pressure form (unstable here), the 10 percent excess of max Cl, and any shape optimization.
+Not done or not validated: the GPU adjoint (no comparison with the CPU adjoint has returned from the cluster; the whole-step adjoint of STADE 0.9.0 is ported to CUDA but not run), the adjoint over a long shedding window, the rotational pressure form (unstable here), the 10 percent excess of max Cl, and any shape optimization.

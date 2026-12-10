@@ -54,6 +54,24 @@ function zero_at(u, lst, nb)
     return nothing
 end
 
+# copy_at(u, lst, src, nb)
+#
+# Copy a field from another one at the vertices of a list. The vertices of the list are all different.
+# The V-cycle uses it to restore the Dirichlet values at the start of every cycle: the cycle then overwrites those entries
+# of the iterate instead of carrying them over, and the reverse sweeps of the fixed-point adjoint decay.
+#
+# u: field, changed in place
+# lst: vertex numbers
+# src: field to copy from
+# nb: number of entries of the list
+function copy_at(u, lst, src, nb)
+    for k = 1:nb
+        v = lst[k]
+        u[v] = src[v]
+    end
+    return nothing
+end
+
 # set_at(u, lst, val, scale, nb)
 #
 # Set a field at the vertices of a list to scale times the stored values. The vertices of the list are all different.
@@ -80,6 +98,20 @@ end
 function fill_zero(u, nv)
     for i = 1:nv
         u[i] = 0.0
+    end
+    return nothing
+end
+
+# copy_to(src, nv, dst)
+#
+# Copy of a field.
+#
+# src: field to copy
+# nv: number of entries
+# dst: copy, overwritten
+function copy_to(src, nv, dst)
+    for i = 1:nv
+        dst[i] = src[i]
     end
     return nothing
 end
