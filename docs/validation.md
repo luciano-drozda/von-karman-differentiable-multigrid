@@ -90,11 +90,11 @@ Remarks:
 - The coarsest inverse `ainv0` is a host input. STADE does not differentiate it, and the result is still exact, because at the converged solution the residual is zero and the derivative of the preconditioner does not enter.
 
 Other findings on 0.9.0:
-- All tests pass: 185 checks (`test/runtests.jl` on 0.6.0 passes 153 and skips `test_phase7.jl`).
+- All tests pass: 185 checks (on 0.9.0 and on 0.10.1) (`test/runtests.jl` on 0.6.0 passes 153 and skips `test_phase7.jl`).
 - `tools/make_gpu.jl` runs on 0.9.0, but its CUDA text differs from `generated/dfg4/`. `generated/` is therefore still the 0.6.0 output that ran on the A30. With the `fpstep` option the adjoint of `root_step` is generated and ported to CUDA (52 412 lines, about 150 s of STADE time). It has not been run on the GPU.
 - The stale-state rule is still there in general. The `monolithic` case of `tools/stade_repro.jl` is still refused. Moving the first-guess read to a copy, as above, is the workaround.
-- 0.9.0 rejects the `__inl_…` names that its own inliner builds when a kernel passes an expression or literal argument to another kernel and is inlined into a root (case `nested_inline` of `tools/stade_repro.jl`). `force_cyl` and the `*_n` roots pass named variables.
-- The committed `Project.toml` allows STADE `0.6, 0.9`, and `Manifest.toml` stays at 0.6.0, because Writer's own compat is `STADE = "0.6"`. To run phase 7, bump that line in Writer, then `Pkg.update("STADE")`.
+- 0.9.0 and 0.10.0 reject the `__inl_…` names that their own inliner builds when a kernel passes an expression or literal argument to another kernel and is inlined into a root (case `nested_inline` of `tools/stade_repro.jl`). `force_cyl` and the `*_n` roots pass named variables to avoid it. **Fixed in STADE 0.10.1**: the case passes, and the original `force_cyl` with literal arguments also works again. The named variables are harmless and stay.
+- The committed `Project.toml` allows STADE `0.6, 0.9, 0.10`, and `Manifest.toml` stays at 0.6.0, because Writer's own compat is `STADE = "0.6"`. To run phase 7, bump that line in Writer, then `Pkg.update("STADE")`.
 
 ### Fixed-point adjoint by splitting the step (phase 7, STADE 0.6.0)
 

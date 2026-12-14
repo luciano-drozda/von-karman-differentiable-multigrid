@@ -8,8 +8,8 @@
 # Case 2 `deep_nest`: a solve whose body nests three loops.
 #   0.6.0: keeps the unrolled reverse ("nests loops deeper than 2"). 0.9.0: takes the fixed-point reverse (limit raised to 4).
 # Case 3 `nested_inline` (appended below): a kernel passes an expression argument to another kernel and is inlined into a root.
-#   0.9.0: stade_adjoint_file fails with "`__inl_inner_1_3_middle_c1` in `root` starts with `__`, which STADE reserves".
-#   0.6.0: works.
+#   0.9.0 and 0.10.0: stade_adjoint_file fails with "`__inl_inner_1_3_middle_c1` in `root` starts with `__`, which STADE reserves".
+#   0.6.0 and 0.10.1 and later: works.
 using STADE
 
 solve1 = """
